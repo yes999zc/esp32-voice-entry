@@ -860,7 +860,7 @@ bootloader/app checksum 与 validation hash 均 valid。
 
 ---
 
-## 2026-12-01：屏幕 180° / 重力感应自动旋转 + 全面功能/安全审计与发布
+## 2026-12-01–02：屏幕 180° / 重力感应自动旋转 + 全面功能/安全审计与发布
 
 ### 硬件与固件（`xiaozhi-esp32` → `v2.5.3-persona.10` @ `9ce5982b`，承接 `v2.5.3-persona.9` @ `a81d74da`）
 - 实测 I2C port 1 地址 `0x68` 确认为 **ICM-42607-P** 六轴 IMU（`WHO_AM_I = 0x60`）；横屏下重力竖直轴为芯片 **Y 轴**（当前摆放读数 `accel=(0,-1001,21) mg` → 180°）。
@@ -874,12 +874,12 @@ bootloader/app checksum 与 validation hash 均 valid。
   - `CustomLcdDisplay::SetPreviewImage` 通过 `lv_obj_remove_event_cb_with_user_data` 对 `MediaTapCb` 去重，消除逐帧回调泄漏。
   - `self.screen.set_rotation("auto")` 切换时立即采样实时 IMU 加速度。
 - 构建、发布与刷机状态：
-  - 干净 `idf.py build` + `merge-bin` 恢复并通过（闭环 2026-11-04 遗留项 #5）；宿主机 144 项测试通过（含新 C++ 单测 `test_chd_rotation.py`）。
+  - 本机工作区 `idf.py build` + `merge-bin` 恢复并通过（需注意：全新 `git clone` 仍受下方 `managed_components/` 既有跟踪问题影响）；宿主机 `unittest` 144 项测试通过（141 passed, 3 skipped，含新 C++ 单测 `test_chd_rotation.py`）。
   - 公开 Release [v2.5.3-persona.10](https://github.com/yes999zc/xiaozhi-esp32/releases/tag/v2.5.3-persona.10) 为未配对镜像（`CONFIG_OTA_URL=http://rui-ota.invalid:4411/xiaozhi/ota/`，无 device token）：`xiaozhi.bin`（2,872,768 B，sha256 `8160d317…48ebda`）、`merged-binary.bin`（10,164,189 B，sha256 `62856367…9741f3`）、`SHA256SUMS.txt`。
   - 本机实板已刷入 `v2.5.3-persona.10` 配对 app（仅写 `0x20000`，保留 NVS/Wi-Fi，回读校验通过，保持静音状态），工作区已恢复干净未配对 `sdkconfig`。
-- CI 状态与上游 `Build Boards` 失败说明：
-  - `MCP host tests`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527163) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691531164)）与 `privacy-scan`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527071) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691530833)）均通过。
-  - `Build Boards`（[46691527266](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527266)）失败属上游既有环境问题（基线 `deb61b26` [41812287926](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/41812287926) 与 `v2.5.3-persona.9` [46686869879](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46686869879) 同错）：CI 的 ESP-IDF 6.1 容器求解依赖时报错 `File .component_hash or CHECKSUMS.json for component "78/esp-wifi-connect" in the managed components directory does not exist or cannot be parsed`，与本轮代码改动无关（本机干净 `idf.py build` + `merge-bin` 正常）。
+- CI 状态与 `Build Boards` 既有失败说明：
+  - `MCP host tests`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527163) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691531164)，运行 `test_mcp_server.py` 4 项）与 `privacy-scan`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527071) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691530833)）均通过。
+  - `Build Boards`（[46691527266](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527266)）：`Determine variants to build`（`Test build tooling`，含 `test_chd_rotation.py`：`Ran 141 tests, OK (skipped=4)`）**通过**；各 `Build *` 板级矩阵任务失败属本 fork 既有仓库问题（非本轮改动引入，基线 `deb61b26` [41812287926](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/41812287926) 与 `v2.5.3-persona.9` [46686869879](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46686869879) 同错）：自 `v2.5.3-persona.5`（`3f95a4b6`）起 git 直接跟踪了修改过的 `managed_components/78__esp-wifi-connect/wifi_configuration_ap.cc`（37,416 B vs 上游 3.3.1 的 37,176 B），干净 checkout 下该目录缺 `.component_hash` / `CHECKSUMS.json`，导致 IDF Component Manager 在 `idf.py reconfigure` 报错 `File .component_hash or CHECKSUMS.json for component "78/esp-wifi-connect" in the managed components directory does not exist or cannot be parsed`（本机工作区因保留了未跟踪的 `.component_hash` / `CHECKSUMS.json` 故本地构建通过；后续应将该定制移入 `components/` 覆盖并取消跟踪 `managed_components/` 下文件）。
 
 ### 服务端与控制台（`esp32-voice-entry` → `v0.2.3` @ `b7de064`，承接 `v0.2.2` @ `eaa7040`）
 - 详细审计见 [docs/audit-2026-12-01.md](audit-2026-12-01.md)，公开 Release [v0.2.3](https://github.com/yes999zc/esp32-voice-entry/releases/tag/v0.2.3)：
@@ -888,7 +888,7 @@ bootloader/app checksum 与 validation hash 均 valid。
     - `/debug/upload` 增加每 IP 限速（429）、2 MiB 上限（413）、随机防撞文件名与磁盘配额清理；`/debug/notify` 补齐 `ffmpeg` 30 s 超时与临时 `.wav` 清理。
     - `/debug/mcp` 日志脱敏（`redacted_arguments`）；`/debug/*` 与 `/xiaozhi/ota/` 对非法/非对象 JSON 返回 400 而非 500；`debug_matrix` 校验 `fps` 范围。
     - `scripts/wechat-*.applescript` 发送键击前校验 `WeChat` 仍为前置窗口；`src/session.py` 临时截图迁入 `0700` 私有目录并改 `asyncio.to_thread`。
-    - 语音工具与 `/admin` 新增屏幕旋转控制（自动 / 0° / 180°）；`pytest.ini` 补 `pythonpath = .`；清理 `config.example.yaml` 死配置 `conversation.timeout_seconds`。
+    - 语音工具与 `/admin` 新增屏幕旋转控制（自动 / 0° / 180°）；`pytest.ini` 补 `pythonpath = .`；清理 `config.example.yaml` 死配置 `conversation.timeout_seconds`；`resolve_device_token` 支持 `ESP32_DEVICE_TOKEN` 环境变量。
   - 二轮收口修复（`v0.2.3` @ `b7de064`）：
     - `POST /debug/reminder` 改用 `_read_json_object()`，非对象 JSON 返回 `400` 而非 `500`。
     - `/debug/upload` 与 `/xiaozhi/vision` 改用流式上限读取 `_read_multipart_bounded()`，对所有 part（含未知字段）累计字节封顶（413），畸形 multipart 返回 `400` 而非 `500`。
@@ -896,5 +896,5 @@ bootloader/app checksum 与 validation hash 均 valid。
     - `wechat_send._osascript()` 超时时终止并回收子进程；`_wechat_shot()` 在 `finally` 中清理临时截图；`_show_screen()` 增加 `SCREEN_DIR` 配额清理与 `_safe_child()` 校验。
     - 加固 `/debug/notify`（唯一后缀、失败时清理残缺 `.ogg`、`wss://` → `https://`）、`/debug/matrix`（动态 `fps` 与停机清理后台任务）、`/debug/photo/latest`（`stat()` 竞态防护）。
     - `/admin` 刷新时通过 `self.screen.get_rotation` 同步设备旋转模式/角度/IMU 状态并透出固件 `set_rotation` 错误。
-- 验证与部署：全量 pytest 2,025 项通过；CI `tests`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691577353) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579029)）与 `privacy-scan`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691578170) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579133)）均绿；本机服务已重启部署并保持设备静音。
-- 仍留架构级长期项：HTTPS/WSS 传输加密、Secure Boot / Flash 加密、SoftAP 配网认证。
+- 验证与部署：全量 pytest 2,025 项通过；CI `tests`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691577353) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579029)）与 `privacy-scan`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691578170) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579133)）均绿；本机服务已重启部署（`/debug/mute` 实测 `muted=true` 且 404 携带 `nosniff` + `no-store`）。
+- 仍留长期项：HTTPS/WSS 传输加密、Secure Boot / Flash 加密、SoftAP 配网认证、匿名 `/debug/upload`（兼容原厂快照，现已限速 / 2 MiB / 配额缓解），以及 `xiaozhi-esp32` 将 `wifi_configuration_ap.cc` 定制迁出 `managed_components/` 以恢复全新克隆与 `Build Boards` CI 构建。
