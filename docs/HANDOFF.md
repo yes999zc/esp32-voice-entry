@@ -862,19 +862,39 @@ bootloader/app checksum 与 validation hash 均 valid。
 
 ## 2026-12-01：屏幕 180° / 重力感应自动旋转 + 全面功能/安全审计与发布
 
-### 硬件与固件（`xiaozhi-esp32` → `v2.5.3-persona.9`）
+### 硬件与固件（`xiaozhi-esp32` → `v2.5.3-persona.10` @ `9ce5982b`，承接 `v2.5.3-persona.9` @ `a81d74da`）
 - 实测 I2C port 1 地址 `0x68` 确认为 **ICM-42607-P** 六轴 IMU（`WHO_AM_I = 0x60`）；横屏下重力竖直轴为芯片 **Y 轴**（当前摆放读数 `accel=(0,-1001,21) mg` → 180°）。
 - 新增 `main/boards/chd/chd-esp32s3-box/icm42607.h` 与板级集成：
   - 基于 LVGL 9 `lv_display_set_rotation(0 / 180)`，硬件翻转 ST7796/ST7789 扫描方向并由 LVGL 自动旋转触控坐标。
   - 支持 `auto`（默认，±500 mg 倾角阈值 + 3×250 ms 防抖）、`0`、`180` 三种 NVS 持久化模式，实时生效无需重启；暴露 MCP 工具 `self.screen.set_rotation` / `self.screen.get_rotation`。
-- 固件安全/健壮性修复：`mcp_server.cc` 限制 `preview_image` 下载大小（0 / >2 MiB 拒绝防 OOM）；`ota.cc` 补齐 `esp_ota_abort` 清理、提前 EOF 与长度校验；`websocket_protocol.cc` 校验 `cJSON_ParseWithLength` 空指针并截断异常帧日志。
-- 干净 `idf.py build` + `merge-bin` 恢复并通过（闭环 2026-11-04 遗留项 #5）；宿主机 144 项测试通过（含新 C++ 单测 `test_chd_rotation.py`）；配对镜像仅刷 `0x20000`（保留 NVS/Wi-Fi）并回读校验通过，保持静音状态。
+- 一轮固件安全/健壮性修复（`v2.5.3-persona.9`）：`mcp_server.cc` 限制 `preview_image` 下载大小（0 / >2 MiB 拒绝防 OOM）；`ota.cc` 补齐 `esp_ota_abort` 清理、提前 EOF 与长度校验；`websocket_protocol.cc` 校验 `cJSON_ParseWithLength` 空指针并截断异常帧日志。
+- 二轮固件收口修复（`v2.5.3-persona.10` @ `9ce5982b`）：
+  - `Ota::Upgrade` 增加 `content_length <= update_partition->size` 与 `total_read <= content_length` 上限校验，修复分片首包 `image_header.append` 重复拷贝，并避免 `esp_ota_begin` 失败后误调 `esp_ota_abort`。
+  - `self.screen.preview_image` 拒绝截断的 HTTP 下载并在所有异常路径关闭连接。
+  - `CustomLcdDisplay::SetPreviewImage` 通过 `lv_obj_remove_event_cb_with_user_data` 对 `MediaTapCb` 去重，消除逐帧回调泄漏。
+  - `self.screen.set_rotation("auto")` 切换时立即采样实时 IMU 加速度。
+- 构建、发布与刷机状态：
+  - 干净 `idf.py build` + `merge-bin` 恢复并通过（闭环 2026-11-04 遗留项 #5）；宿主机 144 项测试通过（含新 C++ 单测 `test_chd_rotation.py`）。
+  - 公开 Release [v2.5.3-persona.10](https://github.com/yes999zc/xiaozhi-esp32/releases/tag/v2.5.3-persona.10) 为未配对镜像（`CONFIG_OTA_URL=http://rui-ota.invalid:4411/xiaozhi/ota/`，无 device token）：`xiaozhi.bin`（2,872,768 B，sha256 `8160d317…48ebda`）、`merged-binary.bin`（10,164,189 B，sha256 `62856367…9741f3`）、`SHA256SUMS.txt`。
+  - 本机实板已刷入 `v2.5.3-persona.10` 配对 app（仅写 `0x20000`，保留 NVS/Wi-Fi，回读校验通过，保持静音状态），工作区已恢复干净未配对 `sdkconfig`。
+- CI 状态与上游 `Build Boards` 失败说明：
+  - `MCP host tests`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527163) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691531164)）与 `privacy-scan`（[main](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527071) / [tag](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691530833)）均通过。
+  - `Build Boards`（[46691527266](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46691527266)）失败属上游既有环境问题（基线 `deb61b26` [41812287926](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/41812287926) 与 `v2.5.3-persona.9` [46686869879](https://github.com/yes999zc/xiaozhi-esp32/actions/runs/46686869879) 同错）：CI 的 ESP-IDF 6.1 容器求解依赖时报错 `File .component_hash or CHECKSUMS.json for component "78/esp-wifi-connect" in the managed components directory does not exist or cannot be parsed`，与本轮代码改动无关（本机干净 `idf.py build` + `merge-bin` 正常）。
 
-### 服务端与控制台（`esp32-voice-entry` → `v0.2.2`）
-- 详细审计见 [docs/audit-2026-12-01.md](audit-2026-12-01.md)：
-  - 文件路由（`/screen/{name}`、`/notify/{name}`、`/debug/photo/{name}`）增加严格文件名与 `resolve().is_relative_to()` 防穿越/符号链接逃逸，全站响应加 `X-Content-Type-Options: nosniff`，`/debug/*` 加 `Cache-Control: no-store`。
-  - `/debug/upload` 增加每 IP 限速（429）、2 MiB 上限（413）、随机防撞文件名与磁盘配额清理；`/debug/notify` 补齐 `ffmpeg` 30 s 超时与临时 `.wav` 清理。
-  - `/debug/mcp` 日志脱敏（`redacted_arguments`）；`/debug/*` 与 `/xiaozhi/ota/` 对非法/非对象 JSON 返回 400 而非 500；`debug_matrix` 校验 `fps` 范围。
-  - `scripts/wechat-*.applescript` 发送键击前校验 `WeChat` 仍为前置窗口；`src/session.py` 临时截图迁入 `0700` 私有目录并改 `asyncio.to_thread`。
-  - 语音工具与 `/admin` 新增屏幕旋转控制（自动 / 0° / 180°）；`pytest.ini` 补 `pythonpath = .`；清理 `config.example.yaml` 死配置 `conversation.timeout_seconds`。
+### 服务端与控制台（`esp32-voice-entry` → `v0.2.3` @ `b7de064`，承接 `v0.2.2` @ `eaa7040`）
+- 详细审计见 [docs/audit-2026-12-01.md](audit-2026-12-01.md)，公开 Release [v0.2.3](https://github.com/yes999zc/esp32-voice-entry/releases/tag/v0.2.3)：
+  - 一轮修复（`v0.2.2` @ `eaa7040`）：
+    - 文件路由（`/screen/{name}`、`/notify/{name}`、`/debug/photo/{name}`）增加严格文件名与 `resolve().is_relative_to()` 防穿越/符号链接逃逸，全站响应加 `X-Content-Type-Options: nosniff`，`/debug/*` 加 `Cache-Control: no-store`。
+    - `/debug/upload` 增加每 IP 限速（429）、2 MiB 上限（413）、随机防撞文件名与磁盘配额清理；`/debug/notify` 补齐 `ffmpeg` 30 s 超时与临时 `.wav` 清理。
+    - `/debug/mcp` 日志脱敏（`redacted_arguments`）；`/debug/*` 与 `/xiaozhi/ota/` 对非法/非对象 JSON 返回 400 而非 500；`debug_matrix` 校验 `fps` 范围。
+    - `scripts/wechat-*.applescript` 发送键击前校验 `WeChat` 仍为前置窗口；`src/session.py` 临时截图迁入 `0700` 私有目录并改 `asyncio.to_thread`。
+    - 语音工具与 `/admin` 新增屏幕旋转控制（自动 / 0° / 180°）；`pytest.ini` 补 `pythonpath = .`；清理 `config.example.yaml` 死配置 `conversation.timeout_seconds`。
+  - 二轮收口修复（`v0.2.3` @ `b7de064`）：
+    - `POST /debug/reminder` 改用 `_read_json_object()`，非对象 JSON 返回 `400` 而非 `500`。
+    - `/debug/upload` 与 `/xiaozhi/vision` 改用流式上限读取 `_read_multipart_bounded()`，对所有 part（含未知字段）累计字节封顶（413），畸形 multipart 返回 `400` 而非 `500`。
+    - `auth_middleware` 捕获 `web.HTTPException`（404/405），确保异常响应保留 `X-Content-Type-Options: nosniff` 与 `/debug/*` 的 `Cache-Control: no-store`。
+    - `wechat_send._osascript()` 超时时终止并回收子进程；`_wechat_shot()` 在 `finally` 中清理临时截图；`_show_screen()` 增加 `SCREEN_DIR` 配额清理与 `_safe_child()` 校验。
+    - 加固 `/debug/notify`（唯一后缀、失败时清理残缺 `.ogg`、`wss://` → `https://`）、`/debug/matrix`（动态 `fps` 与停机清理后台任务）、`/debug/photo/latest`（`stat()` 竞态防护）。
+    - `/admin` 刷新时通过 `self.screen.get_rotation` 同步设备旋转模式/角度/IMU 状态并透出固件 `set_rotation` 错误。
+- 验证与部署：全量 pytest 2,025 项通过；CI `tests`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691577353) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579029)）与 `privacy-scan`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691578170) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579133)）均绿；本机服务已重启部署并保持设备静音。
 - 仍留架构级长期项：HTTPS/WSS 传输加密、Secure Boot / Flash 加密、SoftAP 配网认证。
