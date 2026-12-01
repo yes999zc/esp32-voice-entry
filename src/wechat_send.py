@@ -72,7 +72,15 @@ async def _osascript(script: Path, *args: str, timeout: float = 40.0) -> str:
     proc = await asyncio.create_subprocess_exec(
         "/usr/bin/osascript", str(script), *args,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        raise
     text = out.decode("utf-8", "replace").strip()
     if proc.returncode != 0:
         raise RuntimeError((err.decode("utf-8", "replace") or text)[:200])

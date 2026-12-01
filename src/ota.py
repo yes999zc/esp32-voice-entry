@@ -157,11 +157,20 @@ def _bearer(request: web.Request) -> bytes:
 def make_auth_middleware(control_token: str, vision_token: str):
     """Build the aiohttp middleware that gates every non-anonymous route."""
 
+    def _apply_headers(request: web.Request, resp: web.StreamResponse) -> None:
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if request.path.startswith("/debug/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+
     @web.middleware
     async def auth_middleware(request: web.Request, handler):
         if _is_anonymous(request):
-            resp = await handler(request)
-            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            try:
+                resp = await handler(request)
+            except web.HTTPException as exc:
+                _apply_headers(request, exc)
+                raise
+            _apply_headers(request, resp)
             return resp
         presented = _bearer(request)
         accepted = [control_token.encode()]
@@ -174,10 +183,12 @@ def make_auth_middleware(control_token: str, vision_token: str):
                 headers={"X-Content-Type-Options": "nosniff",
                          "Cache-Control": "no-store"},
             )
-        resp = await handler(request)
-        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-        if request.path.startswith("/debug/"):
-            resp.headers.setdefault("Cache-Control", "no-store")
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:
+            _apply_headers(request, exc)
+            raise
+        _apply_headers(request, resp)
         return resp
 
     return auth_middleware

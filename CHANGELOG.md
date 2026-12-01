@@ -3,6 +3,26 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.3] - 2026-12-02
+
+### Security & Fixes
+- Fixed `POST /debug/reminder` returning `500` on non-object JSON (now `400` via
+  `_read_json_object`).
+- Replaced raw `request.multipart()` reads on `/debug/upload` and
+  `/xiaozhi/vision` with a bounded streaming helper (`_read_multipart_bounded`)
+  that caps cumulative bytes across *all* parts (including unknown fields) and
+  returns `400` instead of `500` on malformed multipart payloads.
+- Preserved `X-Content-Type-Options: nosniff` (and `Cache-Control: no-store` on
+  `/debug/*`) across raised `web.HTTPException` responses (404/405).
+- Fixed `wechat_send._osascript()` to kill and reap timed-out `osascript`
+  children; unlinked temporary WeChat screenshots after preview; added
+  `SCREEN_DIR` quota pruning and safe filename resolution in `_show_screen()`.
+- Hardened `/debug/notify` (unique suffix, partial `.ogg` cleanup on error,
+  `wss://` -> `https://` base), `/debug/matrix` (dynamic `fps`, cleanup on
+  shutdown), and `/debug/photo/latest` (`stat()` race guard).
+- Updated `/admin` to sync live rotation mode/angle/IMU state via
+  `self.screen.get_rotation` on refresh and report firmware `set_rotation` errors.
+
 ## [0.2.2] - 2026-12-01
 
 ### Added

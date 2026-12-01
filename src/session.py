@@ -629,22 +629,34 @@ class Session:
         snap = await self.call_device_tool(
             "self.screen.snapshot", {"url": base + "/debug/upload"},
             timeout=20, confirmed=True)
+        import vision
+
         try:
-            path = json.loads(snap).get("path", "")
+            parsed = json.loads(snap)
+            path = parsed.get("path", "") if isinstance(parsed, dict) else ""
         except Exception:
             path = ""
+        photos = Path.home() / ".hermes/cache/scratch/esp32-voice/photos"
         name = path.rsplit("/", 1)[-1] if isinstance(path, str) and path else ""
-        if not name:
+        src = vision._safe_child(photos, name) if name else None
+        if src is None and photos.is_dir():
             # Firmware's snapshot tool returns only "true"; /debug/upload saved
             # the file, so pick the newest snapshot just written.
-            photos = Path.home() / ".hermes/cache/scratch/esp32-voice/photos"
-            files = sorted(photos.glob("snapshot-*.jpg"), key=lambda p: p.stat().st_mtime)
-            if files:
-                name = files[-1].name
-        if not name:
+            newest_mtime = -1.0
+            for candidate in photos.glob("snapshot-*.jpg"):
+                try:
+                    if not candidate.is_file() or candidate.is_symlink():
+                        continue
+                    mtime = candidate.stat().st_mtime
+                except OSError:
+                    continue
+                if mtime >= newest_mtime:
+                    newest_mtime = mtime
+                    src = candidate
+        if src is None:
             return json.dumps({"ok": False, "error": "snapshot failed", "raw": snap[:200]},
                               ensure_ascii=False)
-        src = Path.home() / ".hermes/cache/scratch/esp32-voice/photos" / name
+        name = src.name
         screen_dir = src.parent.parent / "screen"
         screen_dir.mkdir(parents=True, exist_ok=True)
         png_name = name.rsplit(".", 1)[0] + ".png"
@@ -652,6 +664,8 @@ class Session:
             subprocess.run,
             ["sips", "-s", "format", "png", str(src), "--out", str(screen_dir / png_name)],
             check=True, capture_output=True, timeout=10)
+        vision._prune_dir(screen_dir, max_files=vision._DEFAULT_SCREEN_MAX_FILES,
+                          max_bytes=vision._DEFAULT_SCREEN_MAX_BYTES)
         preview = await self.call_device_tool(
             "self.screen.preview_image",
             {"url": f"{base}/screen/{png_name}"},
@@ -1440,6 +1454,9 @@ class Session:
                     subprocess.run,
                     ["sips", "-s", "format", "png", "-Z", "480", str(src), "--out", str(png)],
                     check=True, capture_output=True, timeout=15)
+                import vision
+                vision._prune_dir(screen_dir, max_files=vision._DEFAULT_SCREEN_MAX_FILES,
+                                  max_bytes=vision._DEFAULT_SCREEN_MAX_BYTES)
                 url = f"{base}/screen/{png.name}"
             try:
                 result = await self.call_device_tool(
@@ -1479,7 +1496,13 @@ class Session:
             else:
                 await self._say_text(t0, "消息没发成功，回头我再看。")
             return
-        await self._show_media(await self._wechat_shot())
+        shots = await self._wechat_shot()
+        try:
+            await self._show_media(shots)
+        finally:
+            for shot in shots:
+                with contextlib.suppress(OSError):
+                    Path(shot).unlink()
         await self._say_text(t0, f"发好了，给{who}发了「{body}」。")
 
     def _private_tmp_png(self, prefix: str) -> Path:

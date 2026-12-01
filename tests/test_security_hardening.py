@@ -215,3 +215,117 @@ def test_wechat_applescripts_check_frontmost_before_keystrokes():
     for name in ("wechat-prepare.applescript", "wechat-send-key.applescript"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         assert "if frontmost is not true then error" in text, name
+
+
+# 6. Round-2 audit regressions: /debug/reminder JSON, multipart bounds/errors,
+#    HTTPException security headers, osascript timeout kill, and wss->https base.
+
+async def test_debug_reminder_rejects_non_object_json_with_400(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg["proactive"] = {
+        "enabled": True,
+        "worker": False,
+        "state_path": str(tmp_path / "proactive.json"),
+    }
+    async with running(build_app(cfg)) as client:
+        for payload in (["not", "an", "object"], "just-a-string", 123):
+            resp = await client.post("/debug/reminder", json=payload, headers=auth())
+            assert resp.status == 400, payload
+            assert resp.headers["X-Content-Type-Options"] == "nosniff"
+            assert resp.headers["Cache-Control"] == "no-store"
+
+
+async def test_malformed_multipart_and_junk_part_size_cap(tmp_path, monkeypatch):
+    photos = tmp_path / "photos"
+    monkeypatch.setattr(vision, "PHOTO_DIR", photos)
+    cfg = make_cfg(tmp_path, upload_rate_limit_per_min=20, upload_max_bytes=4096)
+    async with running(build_app(cfg)) as client:
+        # Malformed multipart on both /debug/upload and /xiaozhi/vision -> 400 (never 500)
+        r_up = await client.post(
+            "/debug/upload",
+            data=b"not-valid-multipart",
+            headers={"Content-Type": "multipart/form-data; boundary=abc"},
+        )
+        assert r_up.status == 400
+        r_vis = await client.post(
+            "/xiaozhi/vision",
+            data=b"not-valid-multipart",
+            headers={**auth(), "Content-Type": "multipart/form-data; boundary=abc"},
+        )
+        assert r_vis.status == 400
+        # Missing boundary parameter -> 400
+        r_nob = await client.post(
+            "/debug/upload",
+            data=b"hello",
+            headers={"Content-Type": "multipart/form-data"},
+        )
+        assert r_nob.status == 400
+        # Oversized non-file multipart part cannot bypass upload_max_bytes
+        boundary = "----AuditBoundary"
+        mp = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="junk"\r\n\r\n'
+        ).encode() + (b"A" * 16384) + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="a.jpg"\r\n\r\n'
+            f"tiny\r\n--{boundary}--\r\n"
+        ).encode()
+        r_junk = await client.post(
+            "/debug/upload",
+            data=mp,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r_junk.status == 413
+
+
+async def test_http_exception_responses_carry_security_headers(tmp_path, monkeypatch):
+    photos = tmp_path / "photos"
+    screen = tmp_path / "screen"
+    photos.mkdir()
+    screen.mkdir()
+    monkeypatch.setattr(vision, "PHOTO_DIR", photos)
+    monkeypatch.setattr(vision, "SCREEN_DIR", screen)
+    async with running(build_app(make_cfg(tmp_path))) as client:
+        r_dbg = await client.get("/debug/photo/missing.jpg", headers=auth())
+        assert r_dbg.status == 404
+        assert r_dbg.headers["X-Content-Type-Options"] == "nosniff"
+        assert r_dbg.headers["Cache-Control"] == "no-store"
+        r_scr = await client.get("/screen/missing.png")
+        assert r_scr.status == 404
+        assert r_scr.headers["X-Content-Type-Options"] == "nosniff"
+
+
+async def test_osascript_kills_process_on_timeout(monkeypatch):
+    import asyncio
+    import wechat_send
+
+    killed = []
+    waited = []
+
+    class HangingProc:
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(10)
+            return b"", b""
+
+        def kill(self):
+            killed.append(True)
+
+        async def wait(self):
+            waited.append(True)
+            return -9
+
+    async def fake_exec(*args, **kwargs):
+        return HangingProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    with pytest.raises(asyncio.TimeoutError):
+        await wechat_send._osascript(Path("dummy.applescript"), timeout=0.02)
+    assert killed == [True]
+    assert waited == [True]
+
+
+def test_http_base_supports_ws_and_wss():
+    assert vision._http_base({"server": {"ws_url": "ws://host:4410", "ota_port": 4411}}) == "http://host:4411"
+    assert vision._http_base({"server": {"ws_url": "wss://host:4410", "ota_port": 4411}}) == "https://host:4411"

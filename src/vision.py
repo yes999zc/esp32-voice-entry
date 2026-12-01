@@ -42,7 +42,67 @@ _DEFAULT_PHOTO_MAX_FILES = 100
 _DEFAULT_PHOTO_MAX_BYTES = 50 << 20
 _DEFAULT_NOTIFY_MAX_FILES = 40
 _DEFAULT_NOTIFY_MAX_BYTES = 20 << 20
+_DEFAULT_SCREEN_MAX_FILES = 40
+_DEFAULT_SCREEN_MAX_BYTES = 20 << 20
 _MAX_NOTIFY_TEXT_CHARS = 500
+_MAX_MULTIPART_PARTS = 16
+
+
+def _http_base(cfg: dict) -> str:
+    ws_url = cfg["server"].get("ws_url", "")
+    if ws_url.startswith("wss://"):
+        base = "https://" + ws_url[len("wss://"):]
+    elif ws_url.startswith("ws://"):
+        base = "http://" + ws_url[len("ws://"):]
+    else:
+        base = ws_url
+    return f"{base.rsplit(':', 1)[0]}:{cfg['server']['ota_port']}"
+
+
+async def _read_multipart_bounded(
+    request: web.Request,
+    *,
+    max_bytes: int,
+    want_fields: set[str],
+) -> tuple[dict[str, bytes] | None, int | None]:
+    """Stream multipart fields with a strict total byte budget across all parts.
+
+    aiohttp's ``request.multipart()`` streams the body and bypasses
+    ``client_max_size``, so every part (including unknown/skipped ones) must be
+    counted against ``max_bytes``. Returns ``(fields, None)`` on success or
+    ``(None, http_status)`` (400 malformed / 413 too large).
+    """
+    try:
+        reader = await request.multipart()
+    except (ValueError, AssertionError, aiohttp.ClientError):
+        return None, 400
+    fields: dict[str, bytes] = {}
+    total_bytes = 0
+    parts_seen = 0
+    try:
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            parts_seen += 1
+            if parts_seen > _MAX_MULTIPART_PARTS:
+                return None, 400
+            keep = part.name in want_fields
+            chunks: list[bytes] = []
+            while True:
+                chunk = await part.read_chunk(65536)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    return None, 413
+                if keep:
+                    chunks.append(chunk)
+            if keep:
+                fields[part.name] = b"".join(chunks)
+    except (ValueError, AssertionError, aiohttp.ClientError):
+        return None, 400
+    return fields, None
 
 
 def _sanitize_log(value, limit: int = 80) -> str:
@@ -223,18 +283,15 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
     async def vision_post(request: web.Request) -> web.Response:
         if not request.content_type.startswith("multipart/"):
             return web.json_response({"success": False, "error": "multipart required"}, status=400)
-        question = ""
-        jpeg = b""
         dev = _sanitize_log(request.headers.get("Device-Id", "?"))
-        reader = await request.multipart()
-        while True:
-            part = await reader.next()
-            if part is None:
-                break
-            if part.name == "question":
-                question = (await part.text()).strip()
-            elif part.name == "file":
-                jpeg = await part.read(decode=False)
+        fields, status = await _read_multipart_bounded(
+            request, max_bytes=max(upload_max_bytes, 4 << 20), want_fields={"question", "file"})
+        if status == 413:
+            return web.json_response({"success": False, "error": "upload too large"}, status=413)
+        if fields is None:
+            return web.json_response({"success": False, "error": "invalid multipart"}, status=400)
+        question = fields.get("question", b"").decode("utf-8", "replace").strip()
+        jpeg = fields.get("file", b"")
         if not jpeg:
             print("[vision] empty upload", flush=True)
             return web.json_response({"success": False, "error": "no image"}, status=400)
@@ -330,25 +387,15 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         body = b""
         if request.content_type.startswith("multipart/"):
             # Must not pre-read the body: aiohttp's reader needs the stream.
-            reader = await request.multipart()
-            while True:
-                part = await reader.next()
-                if part is None:
-                    break
-                if part.name == "file":
-                    chunks: list[bytes] = []
-                    total = 0
-                    while True:
-                        chunk = await part.read_chunk(65536)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > upload_max_bytes:
-                            return web.json_response(
-                                {"ok": False, "error": "upload too large"}, status=413)
-                        chunks.append(chunk)
-                    body = b"".join(chunks)
-                    kind = "jpg"
+            fields, status = await _read_multipart_bounded(
+                request, max_bytes=upload_max_bytes, want_fields={"file"})
+            if status == 413:
+                return web.json_response({"ok": False, "error": "upload too large"}, status=413)
+            if fields is None:
+                return web.json_response({"ok": False, "error": "invalid multipart"}, status=400)
+            if "file" in fields:
+                body = fields["file"]
+                kind = "jpg"
         else:
             body = await request.read()
             if len(body) > upload_max_bytes:
@@ -428,11 +475,19 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
             if PHOTO_DIR.is_dir():
                 # Raw /debug/upload bodies land here as .bin too; feeding one to
                 # an <img> would just break the console preview.
-                files = [p for p in PHOTO_DIR.iterdir()
-                         if p.is_file() and not p.is_symlink()
-                         and p.suffix.lower() in _IMAGE_SUFFIXES]
-                if files:
-                    newest = max(files, key=lambda p: p.stat().st_mtime)
+                newest_mtime = -1.0
+                for p in PHOTO_DIR.iterdir():
+                    try:
+                        if not p.is_file() or p.is_symlink():
+                            continue
+                        if p.suffix.lower() not in _IMAGE_SUFFIXES:
+                            continue
+                        mtime = p.stat().st_mtime
+                    except OSError:
+                        continue
+                    if mtime >= newest_mtime:
+                        newest_mtime = mtime
+                        newest = p
             if newest is None:
                 raise web.HTTPNotFound()
             return web.FileResponse(newest,
@@ -459,10 +514,11 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         import wave
 
         NOTIFY_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        stamp = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}-{secrets.token_hex(3)}"
         wav_path = NOTIFY_DIR / f"{stamp}.wav"
         ogg_path = NOTIFY_DIR / f"{stamp}.ogg"
         pcm, rate = await tts.synth(text)
+        ogg_ready = False
         try:
             with wave.open(str(wav_path), "wb") as fh:
                 fh.setnchannels(1)
@@ -486,12 +542,15 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 return web.json_response(
                     {"error": f"ffmpeg failed: {err_bytes[:200].decode(errors='replace')}"},
                     status=500)
+            ogg_ready = True
         finally:
             with suppress(OSError):
                 wav_path.unlink()
+            if not ogg_ready:
+                with suppress(OSError):
+                    ogg_path.unlink()
         _prune_dir(NOTIFY_DIR, max_files=notify_max_files, max_bytes=notify_max_bytes)
-        base = cfg["server"].get("ws_url", "").replace("ws://", "http://").rsplit(":", 1)[0]
-        url = f"{base}:{cfg['server']['ota_port']}/notify/{ogg_path.name}"
+        url = f"{_http_base(cfg)}/notify/{ogg_path.name}"
         pushed = 0
         for sess in list(sessions()):
             if await sess.send_notify(url, text):
@@ -505,13 +564,12 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         return web.json_response({"pushed": pushed, "queued": queued, "url": url,
                                   "bytes": ogg_path.stat().st_size})
 
-    matrix_state = {"on": False, "task": None, "rain": None}
+    matrix_state = {"on": False, "task": None, "rain": None, "fps": 3.0}
 
     def _screen_base() -> str:
-        base = cfg["server"].get("ws_url", "").replace("ws://", "http://").rsplit(":", 1)[0]
-        return f"{base}:{cfg['server']['ota_port']}"
+        return _http_base(cfg)
 
-    async def matrix_loop(fps: float) -> None:
+    async def matrix_loop() -> None:
         """Render the data stream and push each frame to the device.
 
         The stock firmware has no custom UI, so the only way in is preview_image:
@@ -543,7 +601,7 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                         timeout=2.5)
                 except Exception:
                     pass                    # a dropped frame is not a failure
-            await asyncio.sleep(max(0.05, 1.0 / fps))
+            await asyncio.sleep(max(0.05, 1.0 / float(matrix_state["fps"])))
         print("[matrix] stopped", flush=True)
 
     async def debug_matrix(request: web.Request) -> web.Response:
@@ -558,8 +616,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         if not math.isfinite(fps) or fps < 0.1 or fps > 30.0:
             return web.json_response({"ok": False, "error": "fps must be between 0.1 and 30"}, status=400)
         matrix_state["on"] = on
+        matrix_state["fps"] = fps
         if on and (matrix_state["task"] is None or matrix_state["task"].done()):
-            matrix_state["task"] = asyncio.create_task(matrix_loop(fps))
+            matrix_state["task"] = asyncio.create_task(matrix_loop())
         print(f"[matrix] {'on' if on else 'off'} at {fps} fps", flush=True)
         return web.json_response({"on": on, "fps": fps})
 
@@ -600,11 +659,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
             return web.json_response({"ok": False,
                                       "error": "proactive not configured"},
                                      status=503)
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"ok": False, "error": "invalid json"},
-                                     status=400)
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
         text = str(body.get("text") or "").strip()
         if not text:
             return web.json_response({"ok": False, "error": "text required"},
@@ -778,7 +835,14 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         print("[proactive] worker started", flush=True)
 
     async def _proactive_cleanup(app: web.Application) -> None:
-        """Stop the ticker; a worker that already died must not fail shutdown."""
+        """Stop the ticker and matrix task; dead tasks must not fail shutdown."""
+        matrix_state["on"] = False
+        matrix_task = matrix_state.get("task")
+        if matrix_task is not None:
+            matrix_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await matrix_task
+            matrix_state["task"] = None
         controller = proactive.get_controller()
         task = controller.worker_task if controller is not None else None
         if task is not None:

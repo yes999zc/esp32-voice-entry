@@ -546,6 +546,7 @@
     view: "overview",
     muted: null,
     volume: null,
+    rotation: null,
     apiOk: null,          // did the server answer at all? (auth + reachability)
 
     busy: false,
@@ -1021,13 +1022,15 @@
       api("/debug/proactive/status"),
       api("/debug/reminder"),
       api("/debug/tool", { method: "POST", body: { name: "get_device_status", arguments: {} } }),
-      api("/debug/tool", { method: "POST", body: { name: "self.get_system_info", arguments: {} } })
+      api("/debug/tool", { method: "POST", body: { name: "self.get_system_info", arguments: {} } }),
+      api("/debug/tool", { method: "POST", body: { name: "self.screen.get_rotation", arguments: {} } })
     ]).then(function (out) {
       var muteRes = out[0];
       var proRes = out[1];
       var remRes = out[2];
       var devRes = out[3];
       var sysRes = out[4];
+      var rotRes = out[5];
 
       if (muteRes.status === 401) {
         state.apiOk = true;      // the server answered; the token is the problem
@@ -1058,6 +1061,13 @@
       if (sysRes.ok) {
         payload.sys = parseResult(sysRes.data) || {};
       }
+      if (rotRes.ok) {
+        var rotData = parseResult(rotRes.data);
+        if (rotData && rotData.mode !== undefined) {
+          payload.rotation = rotData;
+          state.rotation = rotData;
+        }
+      }
 
       currentPayload = payload;
       state.volume = pick(payload.device || {}, "audio_speaker.volume");
@@ -1068,6 +1078,7 @@
       renderConn();
       syncVolumeUI();
       syncMuteUI();
+      syncRotationUI();
       return payload;
     });
   }
@@ -1191,6 +1202,25 @@
     { mode: "180", key: "rot180" }
   ];
 
+  function syncRotationUI() {
+    var host = $("rotations");
+    var hint = $("rotHint");
+    var rot = state.rotation;
+    var chips = host.querySelectorAll(".chip");
+    for (var i = 0; i < chips.length; i++) {
+      var active = !!(rot && chips[i].getAttribute("data-rot-mode") === String(rot.mode));
+      chips[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (rot && rot.angle !== undefined) {
+      var parts = [String(rot.mode), String(rot.angle) + "°"];
+      if (rot.imu_present === true) { parts.push("IMU"); }
+      else if (rot.imu_present === false) { parts.push("no IMU"); }
+      hint.textContent = parts.join(" · ");
+    } else {
+      hint.textContent = t("rotHint");
+    }
+  }
+
   (function buildRotations() {
     var host = $("rotations");
     ROTATIONS.forEach(function (item) {
@@ -1206,10 +1236,21 @@
           body: { name: "self.screen.set_rotation", arguments: { mode: item.mode } }
         }).then(function (res) {
           if (!res.ok) { fail(res, "set_rotation " + item.mode); return; }
-          var chips = host.querySelectorAll(".chip");
-          for (var i = 0; i < chips.length; i++) { chips[i].setAttribute("aria-pressed", "false"); }
-          btn.setAttribute("aria-pressed", "true");
           var parsed = parseResult(res.data);
+          if (parsed && (parsed.ok === false || parsed.error)) {
+            var errMsg = parsed.error || "set_rotation failed";
+            toast("rotation failed: " + errMsg, "bad");
+            logAction("set_rotation " + item.mode + " → " + errMsg, "bad");
+            return;
+          }
+          if (parsed && parsed.mode !== undefined) {
+            state.rotation = parsed;
+            syncRotationUI();
+          } else {
+            var chips = host.querySelectorAll(".chip");
+            for (var i = 0; i < chips.length; i++) { chips[i].setAttribute("aria-pressed", "false"); }
+            btn.setAttribute("aria-pressed", "true");
+          }
           var detail = parsed && parsed.angle !== undefined ? " (" + parsed.angle + "°)" : "";
           toast("rotation → " + item.mode + detail, "ok");
           logAction("set_rotation " + item.mode + detail, "ok");
