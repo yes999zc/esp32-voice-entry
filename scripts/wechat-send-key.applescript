@@ -6,6 +6,7 @@ on run argv
 	tell application "System Events" to tell process "WeChat"
 		set frontmost to true
 		delay 0.4
+		if frontmost is not true then error "WeChat is not frontmost"
 		key code 36
 		delay 1.5
 		set {wx, wy} to position of window 1

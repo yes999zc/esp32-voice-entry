@@ -3,6 +3,36 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] - 2026-12-01
+
+### Added
+- Voice/MCP tools `set_screen_rotation` / `get_screen_rotation` and a Screen
+  Rotation control (`Auto (IMU)` / `0°` / `180°`) in `/admin` for firmware with
+  ICM-42607 auto-rotation (`v2.5.3-persona.9`).
+- Redacted 2026-12-01 functional & security audit (`docs/audit-2026-12-01.md`)
+  and regression suite (`tests/test_security_hardening.py`).
+
+### Security & Fixes
+- Hardened `/screen/{name}`, `/notify/{name}`, and `/debug/photo/{name}` with
+  strict basename/containment checks blocking traversal and symlink escapes,
+  plus `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on
+  `/debug/*` responses.
+- Added per-IP rate limiting (`429`), 2 MiB size cap (`413`), unique filenames,
+  and disk quota pruning for `/debug/upload`, `PHOTO_DIR`, and `NOTIFY_DIR`
+  (plus `.wav` temp cleanup and `ffmpeg` timeout on `/debug/notify`).
+- Redacted sensitive arguments in `/debug/mcp` logs and sanitized untrusted
+  headers/OTA fields before logging.
+- Returned `400` instead of `500` on malformed/non-object JSON across `/debug/*`
+  and `/xiaozhi/ota/`, invalid `fps` in `/debug/matrix`, and non-multipart
+  requests on `/xiaozhi/vision`.
+- Added explicit `WeChat` frontmost verification to `scripts/wechat-*.applescript`,
+  moved temporary screenshots in `src/session.py` out of predictable `/tmp`
+  paths into a `0700` cache directory with cleanup, and offloaded blocking
+  subprocess calls with `asyncio.to_thread`.
+- Added `pythonpath = .` to `pytest.ini`, removed dead
+  `conversation.timeout_seconds` from `config.example.yaml`, and added
+  `ESP32_DEVICE_TOKEN` env support in `resolve_device_token`.
+
 ## [0.2.1] - 2026-11-06
 
 ### Added

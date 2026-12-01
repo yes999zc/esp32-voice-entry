@@ -122,7 +122,6 @@ session:
   turn_timeout_s: 120
 
 conversation:
-  timeout_seconds: 30
   max_reply_chars: 300
   echo_probe: false          # true = log the 20 ms sub-frame RMS distribution
                              # (p50/p90/p99/max + histogram) at the end of every

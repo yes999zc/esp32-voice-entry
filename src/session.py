@@ -648,9 +648,10 @@ class Session:
         screen_dir = src.parent.parent / "screen"
         screen_dir.mkdir(parents=True, exist_ok=True)
         png_name = name.rsplit(".", 1)[0] + ".png"
-        import subprocess
-        subprocess.run(["sips", "-s", "format", "png", str(src), "--out", str(screen_dir / png_name)],
-                       check=True, capture_output=True, timeout=10)
+        await asyncio.to_thread(
+            subprocess.run,
+            ["sips", "-s", "format", "png", str(src), "--out", str(screen_dir / png_name)],
+            check=True, capture_output=True, timeout=10)
         preview = await self.call_device_tool(
             "self.screen.preview_image",
             {"url": f"{base}/screen/{png_name}"},
@@ -1433,10 +1434,12 @@ class Session:
                 if not src.is_file():
                     self.log("[media] missing", str(src))
                     continue
-                png = screen_dir / (src.stem[:48] + ".png")
-                import subprocess
-                subprocess.run(["sips", "-s", "format", "png", "-Z", "480", str(src), "--out", str(png)],
-                               check=True, capture_output=True, timeout=15)
+                safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem)[:48].strip("._") or "media"
+                png = screen_dir / (safe_stem + ".png")
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["sips", "-s", "format", "png", "-Z", "480", str(src), "--out", str(png)],
+                    check=True, capture_output=True, timeout=15)
                 url = f"{base}/screen/{png.name}"
             try:
                 result = await self.call_device_tool(
@@ -1479,26 +1482,42 @@ class Session:
         await self._show_media(await self._wechat_shot())
         await self._say_text(t0, f"发好了，给{who}发了「{body}」。")
 
+    def _private_tmp_png(self, prefix: str) -> Path:
+        import os
+        tmp_dir = Path.home() / ".hermes/cache/scratch/esp32-voice/tmp"
+        tmp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_dir, 0o700)
+        return tmp_dir / f"{prefix}-{uuid.uuid4().hex[:10]}.png"
+
     async def _wechat_shot(self) -> list[str]:
         """发完给板子屏的凭证图：只截微信窗口，不发整屏。"""
-        path = f"/tmp/wechat-{uuid.uuid4().hex[:8]}.png"
+        path = self._private_tmp_png("wechat")
+        full = self._private_tmp_png("wx-full")
         try:
             script = ('tell application "System Events" to tell process "WeChat" to '
                       'get {position, size} of window 1')
-            out = subprocess.run(["/usr/bin/osascript", "-e", script],
-                                 capture_output=True, text=True, timeout=10).stdout.strip()
+            proc = await asyncio.to_thread(
+                subprocess.run, ["/usr/bin/osascript", "-e", script],
+                capture_output=True, text=True, timeout=10)
+            out = proc.stdout.strip()
             nums = [int(x) for x in re.findall(r"-?\d+", out)]
             x, y, w, h = nums[0], nums[1], nums[2], nums[3]
-            scale = self._display_scale()
-            full = "/tmp/_wx_full.png"
-            subprocess.run(["screencapture", "-x", full], check=True, timeout=15)
-            subprocess.run(["magick", full, "-crop",
-                            f"{int(w * scale)}x{int(h * scale)}+{int(x * scale)}+{int(y * scale)}",
-                            "+repage", path], check=True, timeout=25)
-            return [path]
+            scale = await asyncio.to_thread(self._display_scale)
+            await asyncio.to_thread(
+                subprocess.run, ["screencapture", "-x", str(full)], check=True, timeout=15)
+            await asyncio.to_thread(
+                subprocess.run,
+                ["magick", str(full), "-crop",
+                 f"{int(w * scale)}x{int(h * scale)}+{int(x * scale)}+{int(y * scale)}",
+                 "+repage", str(path)], check=True, timeout=25)
+            return [str(path)]
         except Exception as exc:                      # noqa: BLE001
             self.log("[wechat] shot failed", type(exc).__name__)
             return []
+        finally:
+            with contextlib.suppress(OSError):
+                full.unlink()
 
     def _display_scale(self) -> float:
         """Retina 截图是逻辑坐标的两倍，按整屏像素/点数算出来，不写死。"""
@@ -1506,20 +1525,23 @@ class Session:
         if cached:
             return cached
         scale = 2.0
+        tmp = self._private_tmp_png("scale-probe")
         try:
             script = 'tell application "Finder" to get bounds of window of desktop'
             out = subprocess.run(["/usr/bin/osascript", "-e", script],
                                  capture_output=True, text=True, timeout=8).stdout
             logical_w = max(int(x) for x in re.findall(r"\d+", out))
-            tmp = "/tmp/_scale_probe.png"
-            subprocess.run(["screencapture", "-x", tmp], check=True, timeout=15)
-            info = subprocess.run(["sips", "-g", "pixelWidth", tmp],
+            subprocess.run(["screencapture", "-x", str(tmp)], check=True, timeout=15)
+            info = subprocess.run(["sips", "-g", "pixelWidth", str(tmp)],
                                   capture_output=True, text=True, timeout=10).stdout
             px_w = int(re.search(r"pixelWidth:\s*(\d+)", info).group(1))
             if logical_w:
                 scale = round(px_w / logical_w) or 1
         except Exception:                             # noqa: BLE001
             pass
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         self._dp_scale = float(scale)
         return self._dp_scale
 
@@ -1531,27 +1553,37 @@ class Session:
             want_google = ("谷歌" in text or "google" in text.lower())
             url = "https://www.google.com" if want_google else "https://www.baidu.com"
             site = "谷歌" if want_google else "百度"
+            path = self._private_tmp_png("desktop")
             try:
-                subprocess.run(["open", "-a", "/Applications/Google Chrome.app", url], check=True, timeout=10)
+                await asyncio.to_thread(
+                    subprocess.run, ["open", "-a", "/Applications/Google Chrome.app", url],
+                    check=True, timeout=10)
                 await asyncio.sleep(2)
-                path = f"/tmp/desktop-{uuid.uuid4().hex[:8]}.png"
-                subprocess.run(["screencapture", "-x", path], check=True, timeout=15)
-                await self._show_media([path])
+                await asyncio.to_thread(
+                    subprocess.run, ["screencapture", "-x", str(path)], check=True, timeout=15)
+                await self._show_media([str(path)])
                 await self._say_text(t0, f"Chrome 已经打开，{site}页面也加载好了。")
             except Exception as exc:
                 self.log("[browser] open failed", type(exc).__name__)
                 await self._say_text(t0, "浏览器没打开成功，稍后再试。")
+            finally:
+                with contextlib.suppress(OSError):
+                    path.unlink()
             return
         if any(w in text for w in ("截屏", "截图", "截个屏", "截个图", "截一张", "截下图")) \
                 and "设备" not in text and "你的屏幕" not in text:
-            path = f"/tmp/desktop-{uuid.uuid4().hex[:8]}.png"
+            path = self._private_tmp_png("desktop")
             try:
-                subprocess.run(["screencapture", "-x", path], check=True, timeout=15)
-                await self._show_media([path])
+                await asyncio.to_thread(
+                    subprocess.run, ["screencapture", "-x", str(path)], check=True, timeout=15)
+                await self._show_media([str(path)])
                 await self._say_text(t0, "截好了，这就是你桌面现在的画面。")
             except Exception as exc:
                 self.log("[media] desktop capture failed", type(exc).__name__)
                 await self._say_text(t0, "桌面截图没成功，稍后再试。")
+            finally:
+                with contextlib.suppress(OSError):
+                    path.unlink()
             return
         if any(k in text for k in ("后台", "模型", "版本", "Hermes", "hermes")):
             await self._refresh_hermes_info()

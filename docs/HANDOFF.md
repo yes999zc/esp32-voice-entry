@@ -857,3 +857,24 @@ bootloader/app checksum 与 validation hash 均 valid。
 2. B2 静音"端侧停传"（现在只有服务端丢帧，屏幕不显示静音）。
 3. 触摸 2 条修复；M7 六状态真机截图；微信发送链路真机复测；`conversation.timeout_seconds` 死配置清理。
 4. 固件侧 persona.7 / 冷启动循环仍按 11-02 11:1x 那节执行（本轮未动固件）。
+
+---
+
+## 2026-12-01：屏幕 180° / 重力感应自动旋转 + 全面功能/安全审计与发布
+
+### 硬件与固件（`xiaozhi-esp32` → `v2.5.3-persona.9`）
+- 实测 I2C port 1 地址 `0x68` 确认为 **ICM-42607-P** 六轴 IMU（`WHO_AM_I = 0x60`）；横屏下重力竖直轴为芯片 **Y 轴**（当前摆放读数 `accel=(0,-1001,21) mg` → 180°）。
+- 新增 `main/boards/chd/chd-esp32s3-box/icm42607.h` 与板级集成：
+  - 基于 LVGL 9 `lv_display_set_rotation(0 / 180)`，硬件翻转 ST7796/ST7789 扫描方向并由 LVGL 自动旋转触控坐标。
+  - 支持 `auto`（默认，±500 mg 倾角阈值 + 3×250 ms 防抖）、`0`、`180` 三种 NVS 持久化模式，实时生效无需重启；暴露 MCP 工具 `self.screen.set_rotation` / `self.screen.get_rotation`。
+- 固件安全/健壮性修复：`mcp_server.cc` 限制 `preview_image` 下载大小（0 / >2 MiB 拒绝防 OOM）；`ota.cc` 补齐 `esp_ota_abort` 清理、提前 EOF 与长度校验；`websocket_protocol.cc` 校验 `cJSON_ParseWithLength` 空指针并截断异常帧日志。
+- 干净 `idf.py build` + `merge-bin` 恢复并通过（闭环 2026-11-04 遗留项 #5）；宿主机 144 项测试通过（含新 C++ 单测 `test_chd_rotation.py`）；配对镜像仅刷 `0x20000`（保留 NVS/Wi-Fi）并回读校验通过，保持静音状态。
+
+### 服务端与控制台（`esp32-voice-entry` → `v0.2.2`）
+- 详细审计见 [docs/audit-2026-12-01.md](audit-2026-12-01.md)：
+  - 文件路由（`/screen/{name}`、`/notify/{name}`、`/debug/photo/{name}`）增加严格文件名与 `resolve().is_relative_to()` 防穿越/符号链接逃逸，全站响应加 `X-Content-Type-Options: nosniff`，`/debug/*` 加 `Cache-Control: no-store`。
+  - `/debug/upload` 增加每 IP 限速（429）、2 MiB 上限（413）、随机防撞文件名与磁盘配额清理；`/debug/notify` 补齐 `ffmpeg` 30 s 超时与临时 `.wav` 清理。
+  - `/debug/mcp` 日志脱敏（`redacted_arguments`）；`/debug/*` 与 `/xiaozhi/ota/` 对非法/非对象 JSON 返回 400 而非 500；`debug_matrix` 校验 `fps` 范围。
+  - `scripts/wechat-*.applescript` 发送键击前校验 `WeChat` 仍为前置窗口；`src/session.py` 临时截图迁入 `0700` 私有目录并改 `asyncio.to_thread`。
+  - 语音工具与 `/admin` 新增屏幕旋转控制（自动 / 0° / 180°）；`pytest.ini` 补 `pythonpath = .`；清理 `config.example.yaml` 死配置 `conversation.timeout_seconds`。
+- 仍留架构级长期项：HTTPS/WSS 传输加密、Secure Boot / Flash 加密、SoftAP 配网认证。

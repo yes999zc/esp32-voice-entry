@@ -112,6 +112,29 @@ DEVICE_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_screen_rotation",
+            "description": "设置设备屏幕旋转方向（立即生效并持久化）：auto=重力感应自动旋转，"
+                           "0=正向，180=旋转180度倒置。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["auto", "0", "180"]},
+                },
+                "required": ["mode"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_screen_rotation",
+            "description": "查询当前屏幕旋转模式、生效角度（0或180）及重力传感器状态。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 # speech-friendly name -> firmware MCP tool name
@@ -123,6 +146,8 @@ DEVICE_NAME = {
     "set_theme": "self.screen.set_theme",
     "flip_camera": "self.camera.set_camera_flipped",
     "set_aec_mode": "self.AEC.set_mode",
+    "set_screen_rotation": "self.screen.set_rotation",
+    "get_screen_rotation": "self.screen.get_rotation",
 }
 
 # Tools whose result is a photo upload round-trip, not a quick RPC.
@@ -155,6 +180,10 @@ TOOL_ACTIONS = {
     "self.camera.set_camera_flipped": "翻转摄像头画面",
     "set_aec_mode": "切换回声消除模式",
     "self.AEC.set_mode": "切换回声消除模式",
+    "set_screen_rotation": "调整屏幕方向",
+    "self.screen.set_rotation": "调整屏幕方向",
+    "get_screen_rotation": "读取屏幕方向",
+    "self.screen.get_rotation": "读取屏幕方向",
     "self.reboot": "重启这台设备",
     "self.upgrade_firmware": "升级固件",
     "self.assets.set_download_url": "更换资源下载地址",

@@ -369,6 +369,11 @@
     </div>
 
     <div class="card block">
+      <header><h2 data-i18n="rotTitle">屏幕旋转</h2><span class="hint" id="rotHint" data-i18n="rotHint">重力感应自动旋转或固定方向</span></header>
+      <div class="chips" id="rotations"></div>
+    </div>
+
+    <div class="card block">
       <header><h2 data-i18n="shotTitle">截屏</h2><span class="hint" data-i18n="shotHint">设备端截当前屏幕，回传到服务端</span></header>
       <div class="row">
         <button class="primary" id="shotBtn" data-i18n="shotTake">截一张</button>
@@ -442,6 +447,8 @@
       volumeTitle: "音量", volumeLabel: "设备音量", apply: "应用",
       faceTitle: "表情", faceHint: "推一次表情，不走对话回合",
       viewTitle: "屏幕视图", viewHint: "切换设备屏幕的显示内容",
+      rotTitle: "屏幕旋转", rotHint: "重力感应自动旋转或固定方向",
+      rotAuto: "自动 (重力)", rot0: "正向 0°", rot180: "倒置 180°",
       shotTitle: "截屏", shotHint: "设备端截当前屏幕，回传到服务端",
       shotTake: "截一张", shotReload: "看最新", shotEmpty: "还没有截图",
       shotSaved: "截图已保存。", shotNoSession: "设备没有会话，截不到。",
@@ -492,6 +499,8 @@
       volumeTitle: "Volume", volumeLabel: "Device volume", apply: "Apply",
       faceTitle: "Expression", faceHint: "one push, no conversation turn",
       viewTitle: "Screen view", viewHint: "Choose what appears on the device screen",
+      rotTitle: "Screen rotation", rotHint: "Gravity auto-rotate or lock orientation",
+      rotAuto: "Auto (IMU)", rot0: "Normal 0°", rot180: "Flipped 180°",
       shotTitle: "Screenshot", shotHint: "the device captures its screen and uploads it",
       shotTake: "Capture", shotReload: "Load latest", shotEmpty: "No screenshot yet",
       shotSaved: "Screenshot saved.", shotNoSession: "No live session — nothing to capture.",
@@ -1169,6 +1178,41 @@
           btn.setAttribute("aria-pressed", "true");
           toast("view " + item.id, "ok");
           logAction("set_view " + item.id, "ok");
+        });
+      });
+      host.appendChild(btn);
+    });
+  })();
+
+  // ---------- screen rotation (auto / 0 / 180) ----------
+  var ROTATIONS = [
+    { mode: "auto", key: "rotAuto" },
+    { mode: "0", key: "rot0" },
+    { mode: "180", key: "rot180" }
+  ];
+
+  (function buildRotations() {
+    var host = $("rotations");
+    ROTATIONS.forEach(function (item) {
+      var btn = document.createElement("button");
+      btn.className = "chip";
+      btn.type = "button";
+      btn.setAttribute("data-i18n", item.key);
+      btn.setAttribute("data-rot-mode", item.mode);
+      btn.textContent = t(item.key);
+      btn.addEventListener("click", function () {
+        api("/debug/tool", {
+          method: "POST",
+          body: { name: "self.screen.set_rotation", arguments: { mode: item.mode } }
+        }).then(function (res) {
+          if (!res.ok) { fail(res, "set_rotation " + item.mode); return; }
+          var chips = host.querySelectorAll(".chip");
+          for (var i = 0; i < chips.length; i++) { chips[i].setAttribute("aria-pressed", "false"); }
+          btn.setAttribute("aria-pressed", "true");
+          var parsed = parseResult(res.data);
+          var detail = parsed && parsed.angle !== undefined ? " (" + parsed.angle + "°)" : "";
+          toast("rotation → " + item.mode + detail, "ok");
+          logAction("set_rotation " + item.mode + detail, "ok");
         });
       });
       host.appendChild(btn);

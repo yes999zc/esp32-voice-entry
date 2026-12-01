@@ -12,6 +12,7 @@ import asyncio
 import base64
 import datetime
 import json
+import math
 import os
 import re
 import secrets
@@ -33,6 +34,75 @@ PHOTO_DIR = Path.home() / ".hermes/cache/scratch/esp32-voice/photos"
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 NOTIFY_DIR = PHOTO_DIR.parent / "notify"
 SCREEN_DIR = PHOTO_DIR.parent / "screen"
+
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DEFAULT_UPLOAD_RATE_PER_MIN = 30
+_DEFAULT_UPLOAD_MAX_BYTES = 2 << 20
+_DEFAULT_PHOTO_MAX_FILES = 100
+_DEFAULT_PHOTO_MAX_BYTES = 50 << 20
+_DEFAULT_NOTIFY_MAX_FILES = 40
+_DEFAULT_NOTIFY_MAX_BYTES = 20 << 20
+_MAX_NOTIFY_TEXT_CHARS = 500
+
+
+def _sanitize_log(value, limit: int = 80) -> str:
+    text = str(value) if value is not None else "?"
+    cleaned = "".join(ch if (" " <= ch <= "~" or ord(ch) >= 0x80) else " " for ch in text)
+    return cleaned.strip()[:limit] or "?"
+
+
+def _safe_child(base_dir: Path, name: str) -> Path | None:
+    """Resolve `base_dir / name`, rejecting traversal, hidden files, and symlink escapes."""
+    if not isinstance(name, str) or not _SAFE_NAME_RE.fullmatch(name):
+        return None
+    if name in (".", "..") or ".." in name:
+        return None
+    try:
+        base = base_dir.resolve()
+        candidate = (base_dir / name).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(base) or candidate == base:
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
+
+def _prune_dir(directory: Path, *, max_files: int, max_bytes: int) -> None:
+    """Keep disk usage bounded by removing oldest regular files first."""
+    if not directory.is_dir():
+        return
+    entries: list[tuple[float, int, Path]] = []
+    for item in directory.iterdir():
+        try:
+            if not item.is_file() or item.is_symlink():
+                continue
+            st = item.stat()
+            entries.append((st.st_mtime, st.st_size, item))
+        except OSError:
+            continue
+    entries.sort(key=lambda row: row[0])
+    total_bytes = sum(row[1] for row in entries)
+    count = len(entries)
+    for _, size, path in entries:
+        if count <= max_files and total_bytes <= max_bytes:
+            break
+        with suppress(OSError):
+            path.unlink()
+            count -= 1
+            total_bytes -= size
+
+
+async def _read_json_object(request: web.Request) -> tuple[dict | None, web.Response | None]:
+    """Parse a JSON object body, returning a clean 400 response on bad input."""
+    try:
+        body = await request.json()
+    except Exception:
+        return None, web.json_response({"ok": False, "error": "invalid json"}, status=400)
+    if not isinstance(body, dict):
+        return None, web.json_response({"ok": False, "error": "json object required"}, status=400)
+    return body, None
 
 
 async def describe(jpeg: bytes, question: str, cfg: dict) -> str:
@@ -108,6 +178,36 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
     wake_pending: str | None = None
     wake_last_ack: str | None = None
 
+    sec_cfg = cfg.get("security") or {}
+    upload_rate_per_min = max(1, int(sec_cfg.get("upload_rate_limit_per_min",
+                                                 _DEFAULT_UPLOAD_RATE_PER_MIN)))
+    upload_max_bytes = max(4096, int(sec_cfg.get("upload_max_bytes",
+                                                 _DEFAULT_UPLOAD_MAX_BYTES)))
+    photo_max_files = max(5, int(sec_cfg.get("photo_max_files",
+                                             _DEFAULT_PHOTO_MAX_FILES)))
+    photo_max_bytes = max(1 << 20, int(sec_cfg.get("photo_max_bytes",
+                                                   _DEFAULT_PHOTO_MAX_BYTES)))
+    notify_max_files = max(5, int(sec_cfg.get("notify_max_files",
+                                              _DEFAULT_NOTIFY_MAX_FILES)))
+    notify_max_bytes = max(1 << 20, int(sec_cfg.get("notify_max_bytes",
+                                                    _DEFAULT_NOTIFY_MAX_BYTES)))
+    upload_hits: dict[str, list[float]] = {}
+
+    def _allow_upload(remote: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        bucket = [ts for ts in upload_hits.get(remote, ()) if ts >= cutoff]
+        if len(bucket) >= upload_rate_per_min:
+            upload_hits[remote] = bucket
+            return False
+        bucket.append(now)
+        upload_hits[remote] = bucket
+        if len(upload_hits) > 256:
+            stale = [k for k, v in upload_hits.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                upload_hits.pop(k, None)
+        return True
+
     def _catchup_status() -> dict:
         """Queue depth + catch-up counters, without creating a controller."""
         controller = proactive.get_controller()
@@ -121,9 +221,11 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
     mute_switch_lock = asyncio.Lock()
 
     async def vision_post(request: web.Request) -> web.Response:
+        if not request.content_type.startswith("multipart/"):
+            return web.json_response({"success": False, "error": "multipart required"}, status=400)
         question = ""
         jpeg = b""
-        dev = request.headers.get("Device-Id", "?")
+        dev = _sanitize_log(request.headers.get("Device-Id", "?"))
         reader = await request.multipart()
         while True:
             part = await reader.next()
@@ -139,8 +241,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
 
         PHOTO_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = PHOTO_DIR / f"{stamp}.jpg"
+        path = PHOTO_DIR / f"{stamp}-{secrets.token_hex(3)}.jpg"
         path.write_bytes(jpeg)
+        _prune_dir(PHOTO_DIR, max_files=photo_max_files, max_bytes=photo_max_bytes)
         print(f"[vision] {len(jpeg)} bytes from {dev} q={question!r} -> {path}",
               flush=True)
         try:
@@ -154,11 +257,18 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         return web.json_response({"success": True, "text": text, "path": str(path)})
 
     async def debug_mcp(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
         name = body.get("name")
-        args = body.get("arguments") or {}
-        if not name:
+        args = body.get("arguments")
+        if args is None:
+            args = {}
+        if not isinstance(name, str) or not name.strip():
             return web.json_response({"error": "name required"}, status=400)
+        if not isinstance(args, dict):
+            return web.json_response({"error": "arguments must be an object"}, status=400)
+        name = name.strip()
         # Raw tool calls bypass `Session.call_device_tool`, so the spoken-confirm
         # gate never runs here. Destructive tools must go through /debug/tool with
         # a live session instead; they are refused even with a valid token.
@@ -180,17 +290,25 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         for sess in list(sessions()):
             await sess.send_tool_call(name, args)
             sent += 1
-        print(f"[debug] mcp {name} {json.dumps(args, ensure_ascii=False)} -> {sent} session(s)",
+        safe_args = devtools.redacted_arguments(args)
+        print(f"[debug] mcp {name} {json.dumps(safe_args, ensure_ascii=False)} -> {sent} session(s)",
               flush=True)
         return web.json_response({"sent": sent, "name": name})
 
     async def debug_tool(request: web.Request) -> web.Response:
         """Call a tool and wait for the device's result; for bench sweeps (M3)."""
-        body = await request.json()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
         name = body.get("name")
-        args = body.get("arguments") or {}
-        if not name:
+        args = body.get("arguments")
+        if args is None:
+            args = {}
+        if not isinstance(name, str) or not name.strip():
             return web.json_response({"error": "name required"}, status=400)
+        if not isinstance(args, dict):
+            return web.json_response({"error": "arguments must be an object"}, status=400)
+        name = name.strip()
         live = list(sessions())
         if not live:
             return web.json_response({"sent": 0, "error": "no live session"}, status=503)
@@ -205,6 +323,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
 
     async def debug_upload(request: web.Request) -> web.Response:
         """Sink for self.screen.snapshot (multipart `file`) and raw uploads."""
+        remote = request.remote or "unknown"
+        if not _allow_upload(remote):
+            return web.json_response({"ok": False, "error": "rate limit exceeded"}, status=429)
         kind = "bin"
         body = b""
         if request.content_type.startswith("multipart/"):
@@ -215,24 +336,42 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 if part is None:
                     break
                 if part.name == "file":
-                    body = await part.read(decode=False)
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > upload_max_bytes:
+                            return web.json_response(
+                                {"ok": False, "error": "upload too large"}, status=413)
+                        chunks.append(chunk)
+                    body = b"".join(chunks)
                     kind = "jpg"
         else:
             body = await request.read()
+            if len(body) > upload_max_bytes:
+                return web.json_response(
+                    {"ok": False, "error": "upload too large"}, status=413)
         if not body:
             print("[debug] upload empty", flush=True)
             return web.json_response({"ok": False, "error": "empty body"}, status=400)
         PHOTO_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = PHOTO_DIR / f"snapshot-{stamp}.{kind}"
+        path = PHOTO_DIR / f"snapshot-{stamp}-{secrets.token_hex(3)}.{kind}"
         path.write_bytes(body)
+        _prune_dir(PHOTO_DIR, max_files=photo_max_files, max_bytes=photo_max_bytes)
         print(f"[debug] upload {len(body)} bytes -> {path}", flush=True)
         return web.json_response({"ok": True, "path": str(path), "bytes": len(body)})
 
     async def debug_turn(request: web.Request) -> web.Response:
         """Run a full turn from text (no microphone): bench for filler/tool timing."""
-        body = await request.json()
-        text = (body.get("text") or "").strip()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        raw_text = body.get("text")
+        text = raw_text.strip() if isinstance(raw_text, str) else ""
         if not text:
             return web.json_response({"error": "text required"}, status=400)
         live = list(sessions())
@@ -254,7 +393,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         Listening or Speaking. A fully idle board has no WS session at all, so
         there is nobody to push to: that is `{"sent": 0}`, not an error.
         """
-        body = await request.json()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
         raw = body.get("emotion")
         name = raw.strip().lower() if isinstance(raw, str) else ""
         if not name:
@@ -288,27 +429,33 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 # Raw /debug/upload bodies land here as .bin too; feeding one to
                 # an <img> would just break the console preview.
                 files = [p for p in PHOTO_DIR.iterdir()
-                         if p.is_file() and p.suffix.lower() in _IMAGE_SUFFIXES]
+                         if p.is_file() and not p.is_symlink()
+                         and p.suffix.lower() in _IMAGE_SUFFIXES]
                 if files:
                     newest = max(files, key=lambda p: p.stat().st_mtime)
             if newest is None:
                 raise web.HTTPNotFound()
             return web.FileResponse(newest,
-                                    headers={"Cache-Control": "no-store"})
-        path = PHOTO_DIR / name
-        if not path.is_file():
+                                    headers={"Cache-Control": "no-store",
+                                             "X-Content-Type-Options": "nosniff"})
+        path = _safe_child(PHOTO_DIR, name)
+        if path is None:
             raise web.HTTPNotFound()
-        return web.FileResponse(path)
+        return web.FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
 
     async def debug_notify(request: web.Request) -> web.Response:
         """Speak a line on the device right now (one-way `notify`, no mic)."""
-        body = await request.json()
-        text = (body.get("text") or "").strip()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        raw_text = body.get("text")
+        text = raw_text.strip() if isinstance(raw_text, str) else ""
         if not text:
             return web.json_response({"error": "text required"}, status=400)
+        if len(text) > _MAX_NOTIFY_TEXT_CHARS:
+            return web.json_response({"error": "text too long"}, status=400)
         if tts is None:
             return web.json_response({"error": "tts not wired"}, status=500)
-        import subprocess
         import wave
 
         NOTIFY_DIR.mkdir(parents=True, exist_ok=True)
@@ -316,21 +463,33 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         wav_path = NOTIFY_DIR / f"{stamp}.wav"
         ogg_path = NOTIFY_DIR / f"{stamp}.ogg"
         pcm, rate = await tts.synth(text)
-        with wave.open(str(wav_path), "wb") as fh:
-            fh.setnchannels(1)
-            fh.setsampwidth(2)
-            fh.setframerate(rate)
-            fh.writeframes(pcm.tobytes())
-        # The firmware only accepts single-stream mono Ogg Opus on http(s).
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-i", str(wav_path), "-c:a", "libopus", "-b:a", "32k",
-            "-ac", "1", "-f", "ogg", str(ogg_path),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        _, err = await proc.communicate()
-        if proc.returncode != 0 or not ogg_path.exists():
-            return web.json_response({"error": f"ffmpeg failed: {err[:200].decode(errors='replace')}"},
-                                     status=500)
+        try:
+            with wave.open(str(wav_path), "wb") as fh:
+                fh.setnchannels(1)
+                fh.setsampwidth(2)
+                fh.setframerate(rate)
+                fh.writeframes(pcm.tobytes())
+            # The firmware only accepts single-stream mono Ogg Opus on http(s).
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(wav_path), "-c:a", "libopus", "-b:a", "32k",
+                "-ac", "1", "-f", "ogg", str(ogg_path),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+            try:
+                _, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+                return web.json_response({"error": "ffmpeg timed out"}, status=504)
+            if proc.returncode != 0 or not ogg_path.exists():
+                return web.json_response(
+                    {"error": f"ffmpeg failed: {err_bytes[:200].decode(errors='replace')}"},
+                    status=500)
+        finally:
+            with suppress(OSError):
+                wav_path.unlink()
+        _prune_dir(NOTIFY_DIR, max_files=notify_max_files, max_bytes=notify_max_bytes)
         base = cfg["server"].get("ws_url", "").replace("ws://", "http://").rsplit(":", 1)[0]
         url = f"{base}:{cfg['server']['ota_port']}/notify/{ogg_path.name}"
         pushed = 0
@@ -388,9 +547,16 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         print("[matrix] stopped", flush=True)
 
     async def debug_matrix(request: web.Request) -> web.Response:
-        body = await request.json()
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
         on = bool(body.get("on", True))
-        fps = float(body.get("fps", 3))
+        try:
+            fps = float(body.get("fps", 3))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "invalid fps"}, status=400)
+        if not math.isfinite(fps) or fps < 0.1 or fps > 30.0:
+            return web.json_response({"ok": False, "error": "fps must be between 0.1 and 30"}, status=400)
         matrix_state["on"] = on
         if on and (matrix_state["task"] is None or matrix_state["task"].done()):
             matrix_state["task"] = asyncio.create_task(matrix_loop(fps))
@@ -398,11 +564,12 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         return web.json_response({"on": on, "fps": fps})
 
     async def screen_file(request: web.Request) -> web.Response:
-        path = SCREEN_DIR / request.match_info["name"]
-        if not path.is_file():
+        path = _safe_child(SCREEN_DIR, request.match_info["name"])
+        if path is None:
             raise web.HTTPNotFound()
         return web.FileResponse(path, headers={"Content-Type": "image/png",
-                                              "Cache-Control": "no-store"})
+                                              "Cache-Control": "no-store",
+                                              "X-Content-Type-Options": "nosniff"})
 
     async def debug_reminder_list(request: web.Request) -> web.Response:
         """List pending reminders with their absolute local fire time.
@@ -575,12 +742,13 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         return web.json_response(result)
 
     async def notify_file(request: web.Request) -> web.Response:
-        path = NOTIFY_DIR / request.match_info["name"]
-        if not path.is_file():
+        path = _safe_child(NOTIFY_DIR, request.match_info["name"])
+        if path is None:
             raise web.HTTPNotFound()
         print(f"[notify] device fetched {path.name} ({path.stat().st_size} bytes)",
               flush=True)
-        return web.FileResponse(path, headers={"Content-Type": "audio/ogg"})
+        return web.FileResponse(path, headers={"Content-Type": "audio/ogg",
+                                              "X-Content-Type-Options": "nosniff"})
 
     async def _proactive_startup(app: web.Application) -> None:
         """Build the process-wide controller and start the reminder ticker.

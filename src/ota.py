@@ -96,12 +96,22 @@ def resolve_control_token(cfg: dict) -> str:
     return token
 
 
+def _sanitize_log(value, limit: int = 80) -> str:
+    """Strip CR/LF and control characters before writing untrusted strings to logs."""
+    text = str(value) if value is not None else "?"
+    cleaned = "".join(ch if (" " <= ch <= "~" or ord(ch) >= 0x80) else " " for ch in text)
+    return cleaned.strip()[:limit] or "?"
+
+
 def resolve_device_token(cfg: dict) -> str:
     """Persistent pairing secret for the board's WebSocket Authorization header.
 
     Never return this in the anonymous OTA response. The matching value must be
     placed in the board's private build configuration before flashing.
     """
+    env = os.environ.get("ESP32_DEVICE_TOKEN", "").strip()
+    if env:
+        return env
     configured = (cfg.get("server") or {}).get("device_token") or ""
     if configured:
         return configured.strip()
@@ -116,7 +126,10 @@ def resolve_device_token(cfg: dict) -> str:
         return token
     token = secrets.token_urlsafe(32)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(token + "\n")
@@ -147,15 +160,25 @@ def make_auth_middleware(control_token: str, vision_token: str):
     @web.middleware
     async def auth_middleware(request: web.Request, handler):
         if _is_anonymous(request):
-            return await handler(request)
+            resp = await handler(request)
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            return resp
         presented = _bearer(request)
         accepted = [control_token.encode()]
         if request.path == "/xiaozhi/vision":
             accepted.append(vision_token.encode())
         if not any(hmac.compare_digest(presented, want) for want in accepted):
-            return web.json_response({"ok": False, "error": "unauthorized"},
-                                     status=401)
-        return await handler(request)
+            return web.json_response(
+                {"ok": False, "error": "unauthorized"},
+                status=401,
+                headers={"X-Content-Type-Options": "nosniff",
+                         "Cache-Control": "no-store"},
+            )
+        resp = await handler(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if request.path.startswith("/debug/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
 
     return auth_middleware
 
@@ -172,8 +195,13 @@ def build_app(cfg: dict, extras=(), control_token: str | None = None) -> web.App
             body = await request.json()
         except Exception:
             body = {}
-        app_name = body.get("application", {}).get("name", "?")
-        version = body.get("application", {}).get("version", "?")
+        if not isinstance(body, dict):
+            body = {}
+        app_info = body.get("application")
+        if not isinstance(app_info, dict):
+            app_info = {}
+        app_name = _sanitize_log(app_info.get("name", "?"))
+        version = _sanitize_log(app_info.get("version", "?"))
         print(f"[ota] {app_name} v{version} -> {ws_url}", flush=True)
         return web.json_response({
             "websocket": {"url": ws_url, "version": 1},

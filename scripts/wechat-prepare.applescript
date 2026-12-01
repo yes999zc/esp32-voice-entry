@@ -12,6 +12,7 @@ on run argv
 	tell application "System Events" to tell process "WeChat"
 		set frontmost to true
 		delay 0.5
+		if frontmost is not true then error "WeChat is not frontmost"
 		keystroke "f" using command down
 		delay 1.0
 		keystroke "a" using command down
