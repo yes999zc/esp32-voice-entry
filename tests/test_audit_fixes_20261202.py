@@ -219,6 +219,45 @@ async def test_h1_media_path_containment_ssrf_and_sips_errors(tmp_path, monkeypa
 # ---------------- H2: MCP bridge allowlist + withUserTools + call_device_tool ----------------
 
 async def test_h2_mcp_device_allowlist_and_protocol_user_tools(tmp_path, monkeypatch):
+    try:
+        import anyio as _anyio  # noqa: F401
+        import mcp.types as _mcp_types  # noqa: F401
+    except ModuleNotFoundError:
+        fake_anyio = types.ModuleType("anyio")
+
+        class _ToThread:
+            @staticmethod
+            async def run_sync(fn, *a, **kw):
+                return fn(*a, **kw)
+
+        fake_anyio.to_thread = _ToThread
+        fake_anyio.run = lambda fn: None
+        fake_mcp = types.ModuleType("mcp")
+        fake_mcp_types = types.ModuleType("mcp.types")
+        fake_mcp_types.Tool = lambda **kw: types.SimpleNamespace(**kw)
+        fake_mcp_types.ListToolsResult = lambda **kw: types.SimpleNamespace(**kw)
+        fake_mcp_types.CallToolResult = lambda **kw: types.SimpleNamespace(**kw)
+        fake_mcp_types.TextContent = lambda **kw: types.SimpleNamespace(**kw)
+        fake_mcp_types.PaginatedRequestParams = object
+        fake_mcp_types.CallToolRequestParams = object
+        fake_mcp_server = types.ModuleType("mcp.server")
+
+        class _Server:
+            def __init__(self, name):
+                self.name = name
+
+            def add_request_handler(self, *a, **kw):
+                pass
+
+        fake_mcp_server.Server = _Server
+        fake_mcp_stdio = types.ModuleType("mcp.server.stdio")
+        fake_mcp_stdio.stdio_server = lambda: None
+        monkeypatch.setitem(sys.modules, "anyio", fake_anyio)
+        monkeypatch.setitem(sys.modules, "mcp", fake_mcp)
+        monkeypatch.setitem(sys.modules, "mcp.types", fake_mcp_types)
+        monkeypatch.setitem(sys.modules, "mcp.server", fake_mcp_server)
+        monkeypatch.setitem(sys.modules, "mcp.server.stdio", fake_mcp_stdio)
+
     spec = importlib.util.spec_from_file_location("mcp_device_test", ROOT / "scripts" / "mcp_device.py")
     mcp_device = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mcp_device)
@@ -730,6 +769,7 @@ async def test_m9_json_guards_tts_caps_and_llm_truncation(tmp_path, monkeypatch)
             await client.synth("hi")
 
     # Llm.chat truncates huge error bodies to <= 300 chars
+    monkeypatch.setenv("HERMES_API_KEY", "test-hermes-key")
     async def err_handler(request):
         return aiohttp.web.Response(status=502, text="E" * 2000)
 
