@@ -37,9 +37,9 @@ audio:
   # written as WAV to docs/segments/<timestamp>/ for offline tuning of the noise
   # gate (task-26). Capped at 60 segments / 20 MB; local only, gitignored.
   capture_segments: false
-  device_volume: 85    # MCP self.audio_speaker.set_volume on connect; 0 = leave alone
-                       # 60 sounded quiet on this board (9哥, 2026-10-27); 85 keeps headroom for
-                       # the wake chime without clipping loud TTS peaks.
+  device_volume: 65    # MCP self.audio_speaker.set_volume on connect; 0 = leave alone
+                       # 85 can saturate the PA on USB hubs / desk placement and break device AEC;
+                       # 65 keeps playback clear without triggering self-barge-in.
 
 vad:
   model: ~/AI_Workspace/03_Data/Models/sherpa-onnx/silero_vad.onnx
@@ -123,6 +123,10 @@ session:
 
 conversation:
   max_reply_chars: 300
+  wake_ack_phrase: "我在。"   # Spoken immediately (pre-synthesized, no LLM turn) when a
+                             # standalone wake word ("你好小智") arrives with no question.
+                             # Empty string disables the spoken ack (silent drop).
+  wake_ack_cooldown_s: 1.5
   echo_probe: false          # true = log the 20 ms sub-frame RMS distribution
                              # (p50/p90/p99/max + histogram) at the end of every
                              # playback and on a barge. Calibration only; leave off.

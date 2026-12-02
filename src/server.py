@@ -66,6 +66,13 @@ async def main(config_path: Path):
     if filler_cache:
         print(f"[init] filler ready: {list(filler_cache)}", flush=True)
 
+    wake_ack_pcm = None
+    wake_ack_phrase = str(cfg["conversation"].get("wake_ack_phrase") or "").strip()
+    if wake_ack_phrase:
+        pcm, rate = await tts.synth(wake_ack_phrase)
+        wake_ack_pcm = resample(pcm, rate, cfg["audio"]["sample_rate"])
+        print(f"[init] wake ack ready: {wake_ack_phrase!r}", flush=True)
+
     async def handler(ws):
         auth = ws.request.headers.get("Authorization", "")
         scheme, _, presented = auth.partition(" ")
@@ -75,7 +82,7 @@ async def main(config_path: Path):
             await ws.close(code=1008, reason="device pairing required")
             return
         session = Session(ws, cfg, codec, tts, asr, llm, filler_cache=filler_cache,
-                          mute=mute_state)
+                          mute=mute_state, wake_ack_pcm=wake_ack_pcm)
         print(f"[conn] {ws.remote_address}", flush=True)
         await session.run()
 

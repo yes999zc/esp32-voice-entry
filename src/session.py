@@ -269,6 +269,42 @@ def is_wake_only(text: str, duration_s: float | None = None) -> bool:
 # makes the board look deaf exactly when the user wants it to stop.
 _SHORT_COMMANDS = frozenset({"停"})
 
+_CAMERA_WORDS = ("摄像头", "相机", "镜头", "拍照", "照片")
+_SCREEN_WORDS = ("屏幕", "画面", "显示")
+_ROTATE_WORDS = (
+    "旋转", "翻转", "倒置", "倒过来", "颠倒", "反过来", "正过来",
+    "正向", "转过来", "转一下", "转一圈", "转成", "转到", "转回",
+    "重力", "自动旋转", "方向", "角度", "多少度", "180", "一百八",
+)
+
+
+def parse_rotation_command(text: str) -> str | None:
+    """Classify a direct voice request to query or change screen rotation.
+
+    Returns one of ``"auto"``, ``"lock"``, ``"0"``, ``"180"``, ``"toggle"``,
+    ``"query"``, or ``None`` when the utterance is not a screen-rotation
+    request. Camera flip requests ("翻转摄像头") are explicitly excluded.
+    """
+    if not text:
+        return None
+    low = text.lower()
+    if any(w in low for w in _CAMERA_WORDS):
+        return None
+    has_screen = any(w in low for w in _SCREEN_WORDS) or "自动旋转" in low or "重力旋转" in low
+    if not has_screen or not any(w in low for w in _ROTATE_WORDS):
+        return None
+    if any(w in low for w in ("什么方向", "哪个方向", "多少度", "什么角度", "当前角度", "查询", "看看方向", "是不是自动")):
+        return "query"
+    if any(w in low for w in ("自动", "重力")):
+        if any(w in low for w in ("关闭", "取消", "关掉", "停用", "别", "不要")):
+            return "lock"
+        return "auto"
+    if any(w in low for w in ("180", "一百八", "倒置", "倒过来", "颠倒", "反过来")):
+        return "180"
+    if any(w in low for w in ("0度", "0 度", "零度", "正向", "正过来", "还原", "恢复", "正常")):
+        return "0"
+    return "toggle"
+
 
 
 # SenseVoice/Whisper silence hallucinations that look like plausible text. They
@@ -420,7 +456,7 @@ def _mcp_result_text(result) -> str:
 
 class Session:
     def __init__(self, ws, cfg: dict, codec, tts, asr, llm, filler_cache=None,
-                 mute=None):
+                 mute=None, wake_ack_pcm=None):
         self.ws = ws
         self.cfg = cfg
         self.codec = codec
@@ -464,6 +500,8 @@ class Session:
         self._face_state: str | None = None
         self._face_emotion: str | None = None
         self.filler_cache = filler_cache or {}
+        self._wake_ack_pcm = wake_ack_pcm
+        self._last_wake_ack_at = 0.0
         # Opt-in, off by default: WAV capture of VAD segments for threshold work
         # (task-26). With capture_segments=false this is None and costs nothing.
         self.segment_recorder = build_segment_recorder(cfg.get("audio") or {})
@@ -1143,8 +1181,14 @@ class Session:
             # the misheard variants (小志/小石/小日) never reach `_valid_text` as
             # a "command": no stt frame, no model call, no turn, no state left.
             if is_wake_only(raw_text, seg_seconds):
+                normalized_wake = normalize_wake_text(raw_text)
+                if not normalized_wake:
+                    self.log("[asr] empty, no turn:", repr(raw_text))
+                    await self._restore_cue_face("rejected")
+                    return
                 self.log("[asr] wake-only, no turn:", repr(raw_text))
-                await self._restore_cue_face("rejected")
+                if not await self._maybe_ack_wake(t0):
+                    await self._restore_cue_face("rejected")
                 return
             text = strip_wake(text)
             if not _valid_text(text):
@@ -1396,6 +1440,86 @@ class Session:
         pcm16 = resample(pcm, rate, self.cfg["audio"]["sample_rate"])
         await self._speak(sentence, pcm16, t0, label="tts")
 
+    async def _maybe_ack_wake(self, t0: float) -> bool:
+        """Speak a short pre-synthesized acknowledgement for a standalone wake word.
+
+        When `conversation.wake_ack_phrase` is configured (e.g. "我在。"), saying
+        only "你好小智" gives immediate audible feedback without emitting `stt`
+        or opening an LLM turn. Empty config preserves silent drop.
+        """
+        conv = self.cfg.get("conversation") or {}
+        phrase = str(conv.get("wake_ack_phrase") or "").strip()
+        if not phrase:
+            return False
+        cooldown = max(0.0, float(conv.get("wake_ack_cooldown_s", 1.5) or 0.0))
+        now = time.perf_counter()
+        last = float(getattr(self, "_last_wake_ack_at", 0.0) or 0.0)
+        if last > 0.0 and (now - last) < cooldown:
+            return False
+        pcm16 = getattr(self, "_wake_ack_pcm", None)
+        if pcm16 is None:
+            tts = getattr(self, "tts", None)
+            if tts is None:
+                return False
+            pcm, rate = await tts.synth(phrase)
+            pcm16 = resample(pcm, rate, self.cfg["audio"]["sample_rate"])
+            self._wake_ack_pcm = pcm16
+        self._last_wake_ack_at = now
+        self._reply_ready = True
+        self.log("[wake] ack", repr(phrase))
+        await self._speak(phrase, pcm16, t0, label="wake")
+        return True
+
+    async def _handle_rotation_command(self, t0: float, action: str) -> None:
+        """Handle voice screen-rotation commands directly via device MCP."""
+        def _parse_json(raw: str) -> dict:
+            try:
+                val = json.loads(raw)
+                return val if isinstance(val, dict) else {}
+            except Exception:
+                return {}
+
+        if action == "query":
+            info = _parse_json(await self.call_device_tool("get_screen_rotation", {}))
+            if not info or info.get("ok") is False or info.get("error"):
+                await self._say_text(t0, "没读到屏幕方向，稍后再试。")
+                return
+            mode_val = info.get("mode", "auto")
+            angle = info.get("angle", 0)
+            mode_label = {"auto": "自动旋转", "0": "固定正向", "180": "固定倒置"}.get(
+                str(mode_val), str(mode_val))
+            await self._say_text(t0, f"现在是{mode_label}模式，屏幕角度 {angle} 度。")
+            return
+
+        target = action
+        if action in ("toggle", "lock"):
+            info = _parse_json(await self.call_device_tool("get_screen_rotation", {}))
+            if not info or info.get("ok") is False or info.get("error"):
+                self.log("[screen] rotation query failed", info)
+                await self._say_text(t0, "没读到屏幕方向，稍后再试。")
+                return
+            cur_angle = info.get("angle")
+            if action == "lock":
+                target = "180" if cur_angle == 180 else "0"
+            else:
+                target = "0" if cur_angle == 180 else "180"
+
+        res = _parse_json(await self.call_device_tool("set_screen_rotation", {"mode": target}))
+        if not res or res.get("ok") is False or res.get("error"):
+            self.log("[screen] rotation failed", res)
+            await self._say_text(t0, "屏幕旋转没切换成功，稍后再试。")
+            return
+        angle = res.get("angle", target)
+        self.log("[screen] rotation", target, "-> angle", angle)
+        if action == "lock":
+            await self._say_text(t0, f"好的，已关闭自动旋转，固定在 {angle} 度。")
+        elif target == "auto":
+            await self._say_text(t0, f"好的，屏幕已经切到自动旋转，现在是 {angle} 度。")
+        elif target == "180":
+            await self._say_text(t0, "好的，屏幕已经旋转一百八十度。")
+        else:
+            await self._say_text(t0, "好的，屏幕已经转回正向零度。")
+
     async def _maybe_confirm_reminder(self, t0: float, text: str) -> None:
         """Trigger A: schedule or cancel a reminder, and read the result back.
 
@@ -1617,6 +1741,10 @@ class Session:
                 await self._say_text(t0, "截好了，就是现在这块屏幕。")
             else:
                 await self._say_text(t0, "截屏没成功，稍后再试。")
+            return
+        rot_action = parse_rotation_command(text)
+        if rot_action is not None:
+            await self._handle_rotation_command(t0, rot_action)
             return
         if wechat_send.wants_send(text):
             await self._wechat_vip(t0, text)

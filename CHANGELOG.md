@@ -3,6 +3,26 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.4] - 2026-12-02
+
+### Added
+- Pre-synthesized spoken wake acknowledgement (`conversation.wake_ack_phrase`,
+  default `"我在。"` with `wake_ack_cooldown_s: 1.5`) so saying only the wake
+  word ("你好小智") gives immediate audible feedback without opening an LLM
+  turn or emitting `stt`.
+- Deterministic direct voice screen-rotation commands in `src/session.py`
+  (`parse_rotation_command` / `_handle_rotation_command`: toggle, `auto`,
+  `lock` to disable auto-rotate, `0`, `180`, and `query` while excluding
+  camera-flip phrases), responding in ~1 s even before an upstream MCP client
+  reloads its tool list.
+- Unit tests in `tests/test_voice_ux.py`.
+
+### Changed
+- Lowered default `audio.device_volume` from `85` to `65` in
+  `config.example.yaml` to avoid PA amplifier clipping and nonlinear echo
+  spikes (0.37–0.53 RMS) on USB-hub / inverted desk placement that broke device
+  AEC and caused 0.5 s self-barge-in.
+
 ## [0.2.3] - 2026-12-02
 
 ### Security & Fixes

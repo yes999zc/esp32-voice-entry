@@ -898,3 +898,11 @@ bootloader/app checksum 与 validation hash 均 valid。
     - `/admin` 刷新时通过 `self.screen.get_rotation` 同步设备旋转模式/角度/IMU 状态并透出固件 `set_rotation` 错误。
 - 验证与部署：全量 pytest 2,025 项通过；CI `tests`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691577353) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579029)）与 `privacy-scan`（[main](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691578170) / [tag](https://github.com/yes999zc/esp32-voice-entry/actions/runs/46691579133)）均绿；本机服务已重启部署（`/debug/mute` 实测 `muted=true` 且 404 携带 `nosniff` + `no-store`）。
 - 仍留长期项：HTTPS/WSS 传输加密、Secure Boot / Flash 加密、SoftAP 配网认证、匿名 `/debug/upload`（兼容原厂快照，现已限速 / 2 MiB / 配额缓解），以及 `xiaozhi-esp32` 将 `wifi_configuration_ap.cc` 定制迁出 `managed_components/` 以恢复全新克隆与 `Build Boards` CI 构建。
+
+---
+
+## 2026-12-02 早晨真机反馈修复（`esp32-voice-entry` → `v0.2.4`）
+- **「说话卡」根因与修复**：倒立摆放 + USB 扩展坞供电下，默认音量 `85` 引发功放削波/非线性回声（播报时麦克风回传 `0.37–0.53 RMS`，高出基线约 500 倍），导致线性 AEC 失效并在 0.52–0.61 s 连续触发自打断。实机降到 `50` / `65` 实测连续两句 10 s 播报 **0 次自打断**；已将 `audio.device_volume` 调整为 `65`（同时清理 `config.local.yaml` 遗留死配置 `conversation.timeout_seconds`）。
+- **单喊「你好小智」无声反馈修复**：新增 `conversation.wake_ack_phrase: "我在。"`（`wake_ack_cooldown_s: 1.5`），启动时由 `server.py` 预合成；仅说唤醒词不接问题时零 LLM 延迟播报「我在。」，不发 `stt`、不开 LLM 回合，且与既有静默配置测试兼容。
+- **语音「旋转屏幕」直达控制**：在 `src/session.py` 新增 `parse_rotation_command()` 与 `_handle_rotation_command()`，直接调用 `get_screen_rotation` / `set_screen_rotation`（支持自动 / 关闭自动锁定当前角度 / 0° / 180° / 翻转切换 / 角度查询，明确排除摄像头翻转语料），无需重启共享 8642 Hermes 网关即可 0.9 s 语音响应。
+- **实机与测试验证**：全量 pytest 通过（含新增 `tests/test_voice_ux.py`）；`launchctl kickstart -k` 重启后实机 `set_volume 65`、`[init] wake ack ready: '我在。'`、实机 `/debug/turn` 查角度 `get_screen_rotation` 0.05 s / 首帧 0.93 s 且 0 次自打断。
