@@ -138,7 +138,8 @@ class Llm:
             async with sess.post(self.url, json=self._payload(messages, tools),
                                  headers=headers) as resp:
                 if resp.status != 200:
-                    raise RuntimeError(f"llm {resp.status}: {await resp.text()}")
+                    body = (await resp.text())[:300]
+                    raise RuntimeError(f"llm {resp.status}: {body}")
                 async for raw in resp.content:
                     line = raw.decode("utf-8", "ignore").strip()
                     if not line.startswith("data:"):

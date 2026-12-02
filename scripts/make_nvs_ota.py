@@ -169,7 +169,7 @@ def find_generator():
     if not idf_path:
         raise RuntimeError(
             "IDF_PATH is not set. Source ESP-IDF first, e.g.\n"
-            "    source ~/AI_Workspace/05_Tools/esp-idf-6.1/export.sh\n"
+            "    source /path/to/esp-idf/export.sh\n"
             "then re-run this script."
         )
     gen = Path(idf_path) / GEN_RELATIVE

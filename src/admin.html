@@ -603,6 +603,7 @@
     // Values written by JS (not data-i18n) need a re-render as well, otherwise
     // "静音中" survives a switch to English until the next refresh.
     syncMuteUI();
+    syncRotationUI();
     renderLog();
   }
 
@@ -749,8 +750,20 @@
     state.token = "";
     saveToken("");
     state.muted = null;
+    state.volume = null;
+    state.rotation = null;
     state.apiOk = null;
     currentPayload = null;
+    if (state.shotUrl) {
+      URL.revokeObjectURL(state.shotUrl);
+      state.shotUrl = "";
+    }
+    $("shotImg").removeAttribute("src");
+    $("shotImg").hidden = true;
+    $("shotEmpty").hidden = false;
+    state.log = [];
+    renderLog();
+    $("rawJson").textContent = "";
     setConn("");
     showLogin(true);
     if (message) { toast(message, "bad"); }
@@ -1053,6 +1066,8 @@
       if (remRes.ok && remRes.data) { payload.reminders = remRes.data; }
       if (devRes.ok) {
         payload.device = parseResult(devRes.data) || {};
+        payload.online = true;
+        payload.sessionCount = (devRes.data && devRes.data.sent) || 1;
       } else if (devRes.status === 503) {
         payload.online = false;
       }
@@ -1144,6 +1159,18 @@
       body: { name: "self.audio_speaker.set_volume", arguments: { volume: value } }
     }).then(function (res) {
       if (!res.ok) { fail(res, "set_volume"); return; }
+      if (!res.data || !(res.data.sent > 0)) {
+        toast(t("err503"), "bad");
+        logAction("set_volume " + value + " → " + t("vOffline"), "bad");
+        return;
+      }
+      var parsed = parseResult(res.data);
+      if (parsed && (parsed.ok === false || parsed.error)) {
+        var errMsg = parsed.error || "set_volume failed";
+        toast(t("cVolume") + ": " + errMsg, "bad");
+        logAction("set_volume " + value + " → " + errMsg, "bad");
+        return;
+      }
       state.volume = value;
       toast(t("cVolume") + " → " + value, "ok");
       logAction("set_volume " + value, "ok");
@@ -1162,6 +1189,11 @@
       btn.addEventListener("click", function () {
         api("/debug/emotion", { method: "POST", body: { emotion: name } }).then(function (res) {
           if (!res.ok) { fail(res, "emotion " + name); return; }
+          if (!res.data || !(res.data.sent > 0)) {
+            toast(t("err503"), "bad");
+            logAction("emotion " + name + " → " + t("vOffline"), "bad");
+            return;
+          }
           toast("emotion → " + name, "ok");
           logAction("emotion " + name, "ok");
         });
@@ -1184,6 +1216,18 @@
           body: { name: "self.screen.set_view", arguments: { view: item.value } }
         }).then(function (res) {
           if (!res.ok) { fail(res, "set_view " + item.id); return; }
+          if (!res.data || !(res.data.sent > 0)) {
+            toast(t("err503"), "bad");
+            logAction("set_view " + item.id + " → " + t("vOffline"), "bad");
+            return;
+          }
+          var parsed = parseResult(res.data);
+          if (parsed && (parsed.ok === false || parsed.error)) {
+            var errMsg = parsed.error || "set_view failed";
+            toast("view " + item.id + ": " + errMsg, "bad");
+            logAction("set_view " + item.id + " → " + errMsg, "bad");
+            return;
+          }
           var chips = host.querySelectorAll(".chip");
           for (var i = 0; i < chips.length; i++) { chips[i].setAttribute("aria-pressed", "false"); }
           btn.setAttribute("aria-pressed", "true");
@@ -1298,17 +1342,25 @@
   }
 
   $("shotBtn").addEventListener("click", function () {
-    var origin = window.location.origin;
-    api("/debug/tool", {
+    api("/debug/snapshot", {
       method: "POST",
-      body: {
-        name: "self.screen.snapshot",
-        arguments: { url: origin + "/debug/upload" }
-      }
+      body: {}
     }).then(function (res) {
       if (!res.ok) {
         fail(res, "snapshot");
         if (res.status === 503) { toast(t("shotNoSession"), "bad"); }
+        return;
+      }
+      if (!res.data || !(res.data.sent > 0)) {
+        toast(t("shotNoSession"), "bad");
+        logAction("snapshot → " + t("shotNoSession"), "bad");
+        return;
+      }
+      var parsed = parseResult(res.data);
+      if (parsed && (parsed.ok === false || parsed.error)) {
+        var errMsg = parsed.error || "snapshot failed";
+        toast("snapshot: " + errMsg, "bad");
+        logAction("snapshot → " + errMsg, "bad");
         return;
       }
       toast(t("shotSaved"), "ok");
@@ -1377,14 +1429,19 @@
 
   state.token = loadToken();
   if (state.token) {
-    // A stored token still has to prove itself: on failure the page falls back
-    // to the login card instead of showing stale data.
+    // A stored token still has to prove itself: on 401 fall back to login;
+    // on transient network error (e.g. server restart) keep the stored token.
     verifyToken(state.token).then(function (ok) {
       if (ok === true) {
         showLogin(false);
         refreshAll();
+      } else if (ok === null) {
+        state.apiOk = false;
+        renderConn();
+        showLogin(false);
+        toast(t("errNet"), "bad");
       } else {
-        signOut(ok === null ? t("errNet") : t("tokenBad"));
+        signOut(t("tokenBad"));
       }
     });
   } else {

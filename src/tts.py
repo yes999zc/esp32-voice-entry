@@ -20,6 +20,7 @@ SF_URL = "https://api.siliconflow.cn/v1/audio/speech"
 VOLC_URL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 VOLC_DEFAULT_VOICE = "zh_female_xiaohe_uranus_bigtts"   # 小荷 2.0
 VOLC_DEFAULT_RESOURCE = "seed-tts-2.0"
+VOLC_MAX_PCM_BYTES = 10 << 20                           # 10 MiB safety cap (~5.5 min 16 kHz PCM)
 
 
 def _env(name: str) -> str:
@@ -68,19 +69,22 @@ class MatchaTts:
 class SiliconFlowTts:
     """CosyVoice2 over HTTP. 24 kHz wav."""
 
-    def __init__(self, voice: str, model: str):
+    def __init__(self, voice: str, model: str, timeout: float = 15.0):
         self.voice = voice
         self.model = model
+        self.timeout = float(timeout)
         self._key = _env("SILICONFLOW_API_KEY")
 
     async def synth(self, text: str):
         payload = {"model": self.model, "voice": self.voice, "input": text,
                    "response_format": "wav", "sample_rate": 24000}
         headers = {"Authorization": f"Bearer {self._key}"}
-        async with aiohttp.ClientSession() as sess:
+        timeout = aiohttp.ClientTimeout(total=self.timeout)
+        async with aiohttp.ClientSession(timeout=timeout) as sess:
             async with sess.post(SF_URL, json=payload, headers=headers) as resp:
                 if resp.status != 200:
-                    raise RuntimeError(f"siliconflow {resp.status}: {await resp.text()}")
+                    body = (await resp.text())[:300]
+                    raise RuntimeError(f"siliconflow {resp.status}: {body}")
                 raw = await resp.read()
         with wave.open(io.BytesIO(raw)) as w:
             rate = w.getframerate()
@@ -105,6 +109,7 @@ class VolcTts:
         self.resource_id = volc.get("resource_id") or VOLC_DEFAULT_RESOURCE
         self.sample_rate = int(volc.get("sample_rate", 16000))
         self.timeout = float(volc.get("timeout", 30))
+        self.max_bytes = max(4096, int(volc.get("max_bytes", VOLC_MAX_PCM_BYTES)))
         self.uid = str(volc.get("uid", "esp32-voice-entry"))
         self._api_key = api_key or _env(volc.get("api_key_env", "VOLC_API_KEY"))
 
@@ -144,6 +149,8 @@ class VolcTts:
                         frame = json.loads(line)
                     except ValueError:
                         continue
+                    if not isinstance(frame, dict):
+                        continue
                     code = frame.get("code", 0)
                     if code == 20000000:
                         # Completion marker: keep its data (if any), then stop.
@@ -152,7 +159,10 @@ class VolcTts:
                         # instead of playing half a sentence.
                         data = frame.get("data")
                         if data:
-                            chunks.extend(base64.b64decode(data))
+                            chunk = base64.b64decode(data)
+                            if len(chunks) + len(chunk) > self.max_bytes:
+                                raise RuntimeError("volc tts audio exceeded size cap")
+                            chunks.extend(chunk)
                         done = True
                         break
                     if code != 0:
@@ -163,6 +173,8 @@ class VolcTts:
                         continue                    # heartbeat / empty frame
                     chunk = base64.b64decode(data)
                     if chunk:
+                        if len(chunks) + len(chunk) > self.max_bytes:
+                            raise RuntimeError("volc tts audio exceeded size cap")
                         chunks.extend(chunk)
         if not done:
             raise RuntimeError("volc tts stream ended before completion")
@@ -214,7 +226,14 @@ def build_tts(cfg: dict):
     provider = cfg.get("provider", "matcha")
     if provider == "siliconflow":
         sf = cfg["siliconflow"]
-        return SiliconFlowTts(sf["voice"], sf["model"])
+        try:
+            sf_tts = SiliconFlowTts(sf["voice"], sf["model"],
+                                    timeout=float(sf.get("timeout", 15.0)))
+        except Exception as exc:  # noqa: BLE001 - missing key must not mute us
+            print(f"[tts] WARN siliconflow unavailable ({type(exc).__name__}: {exc}); "
+                  f"falling back to matcha", flush=True)
+            return _build_matcha(cfg)
+        return FallbackTts(sf_tts, _build_matcha(cfg), primary_name="siliconflow")
     if provider == "volc":
         try:
             volc = VolcTts(cfg)

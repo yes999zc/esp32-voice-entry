@@ -7,14 +7,15 @@ set -euo pipefail
 
 PORT="${1:?usage: flash.sh <serial-port> [--no-backup]}"
 NO_BACKUP="${2:-}"
-FW="$HOME/AI_Workspace/05_Tools/xiaozhi-esp32/build/merged-binary.bin"
-ESPEED="$HOME/.espressif/python_env/idf6.1_py3.12_env/bin/python"
+FW="${FW:-${XIAOZHI_FIRMWARE:-$HOME/xiaozhi-esp32/build/merged-binary.bin}}"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/.esp32-voice/backups}"
+ESPEED="${ESPTOOL_PYTHON:-$HOME/.espressif/python_env/idf6.1_py3.12_env/bin/python}"
 ESPTOOL=(-m esptool --chip esp32s3 -p "$PORT" -b 460800)
 
-[[ -f "$FW" ]] || { echo "missing firmware: $FW"; exit 1; }
+[[ -f "$FW" ]] || { echo "missing firmware: $FW (set FW=/path/to/merged-binary.bin)"; exit 1; }
 
 if [[ "$NO_BACKUP" != "--no-backup" ]]; then
-  OUT="$HOME/AI_Workspace/02_Archive/esp32-voice-firmware/factory-$(date +%Y%m%d-%H%M).bin"
+  OUT="$BACKUP_DIR/factory-$(date +%Y%m%d-%H%M).bin"
   mkdir -p "$(dirname "$OUT")"
   echo "== dumping 16 MB factory flash -> $OUT"
   "$ESPEED" "${ESPTOOL[@]}" read-flash 0 0x1000000 "$OUT"

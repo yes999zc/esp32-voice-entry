@@ -9,5 +9,8 @@ if [[ -f "$HOME/.hermes/.env" ]]; then
     source "$HOME/.hermes/.env" 2>/dev/null
     set +a
 fi
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib
-exec "$repo_root/.venv313/bin/python" server.py --config "$repo_root/config.yaml"
+cfg="$repo_root/config.local.yaml"
+[[ -f "$cfg" ]] || cfg="$repo_root/config.yaml"
+exec "$repo_root/.venv313/bin/python" server.py --config "$cfg"

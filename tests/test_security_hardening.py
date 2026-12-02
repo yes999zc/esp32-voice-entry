@@ -133,9 +133,11 @@ async def test_upload_unique_filenames_and_disk_quota_pruning(tmp_path, monkeypa
     names = set()
     async with running(build_app(cfg)) as client:
         for i in range(8):
-            resp = await client.post("/debug/upload", data=f"payload-{i}".encode())
+            resp = await client.post("/debug/upload", data=b"\xff\xd8\xff" + f"payload-{i}".encode())
             assert resp.status == 200
-            names.add(Path((await resp.json())["path"]).name)
+            body = await resp.json()
+            assert "path" not in body
+            names.add(body["file"])
     assert len(names) == 8
     remaining = list(photos.iterdir())
     assert len(remaining) == 5

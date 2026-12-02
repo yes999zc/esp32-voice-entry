@@ -151,11 +151,15 @@ DEVICE_NAME = {
 }
 
 # Tools whose result is a photo upload round-trip, not a quick RPC.
-SLOW_TOOLS = {"take_photo", "show_screen", "preview_image"}
+SLOW_TOOLS = {
+    "take_photo", "self.camera.take_photo",
+    "show_screen", "self.screen.snapshot",
+    "preview_image", "self.screen.preview_image",
+}
 # Tools that make the firmware close the audio channel before replying
 # (Application::SetAecMode ends with CloseAudioChannel()), so the MCP result is
 # never delivered. Expect the session to drop right after the call.
-SESSION_ENDING = {"set_aec_mode"}
+SESSION_ENDING = {"set_aec_mode", "self.AEC.set_mode"}
 DEFAULT_TIMEOUT = 8.0
 SLOW_TIMEOUT = 90.0
 
@@ -188,6 +192,7 @@ TOOL_ACTIONS = {
     "self.upgrade_firmware": "升级固件",
     "self.assets.set_download_url": "更换资源下载地址",
     "self.system.reconfigure_wifi": "重新配置 Wi-Fi",
+    "wechat.send_message": "发微信",
 }
 
 # Spoken labels for the argument keys users actually hear. An unmapped key is
@@ -201,6 +206,8 @@ ARG_LABELS = {
     "question": "问题",
     "mode": "模式",
     "url": "地址",
+    "who": "收件人",
+    "body": "内容",
 }
 
 # Argument keys whose VALUE must never be spoken or logged (Wi-Fi credentials,

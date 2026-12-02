@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from websockets.asyncio.server import serve
 
-from audio import Asr, OpusCodec, resample
+from audio import Asr, OpusCodec, resample, resample_async
 from llm import Llm
 from session import Session, active_sessions
 from tts import build_tts
@@ -19,6 +19,7 @@ import ota
 import vision
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MAX_WS_CONNECTIONS = 16
 
 
 def load_config(path: Path) -> dict:
@@ -43,8 +44,6 @@ async def main(config_path: Path):
         path=mute_cfg.get("path"),
         log_interval_s=mute_cfg.get("log_interval_s", mute.DEFAULT_LOG_INTERVAL_S))
     t0 = time.perf_counter()
-    codec = OpusCodec(cfg["audio"]["sample_rate"], cfg["audio"]["frame_ms"],
-                      cfg["audio"]["channels"])
     asr = Asr(cfg["asr"]["model_dir"])
     tts = build_tts(cfg["tts"])
     llm = Llm(cfg["llm"])
@@ -62,7 +61,7 @@ async def main(config_path: Path):
     filler_cache = {}
     for phrase in cfg["conversation"].get("filler_phrases") or []:
         pcm, rate = await tts.synth(phrase)
-        filler_cache[phrase] = resample(pcm, rate, cfg["audio"]["sample_rate"])
+        filler_cache[phrase] = await resample_async(pcm, rate, cfg["audio"]["sample_rate"])
     if filler_cache:
         print(f"[init] filler ready: {list(filler_cache)}", flush=True)
 
@@ -70,8 +69,10 @@ async def main(config_path: Path):
     wake_ack_phrase = str(cfg["conversation"].get("wake_ack_phrase") or "").strip()
     if wake_ack_phrase:
         pcm, rate = await tts.synth(wake_ack_phrase)
-        wake_ack_pcm = resample(pcm, rate, cfg["audio"]["sample_rate"])
+        wake_ack_pcm = await resample_async(pcm, rate, cfg["audio"]["sample_rate"])
         print(f"[init] wake ack ready: {wake_ack_phrase!r}", flush=True)
+
+    max_conns = max(1, int(cfg["server"].get("max_connections", DEFAULT_MAX_WS_CONNECTIONS)))
 
     async def handler(ws):
         auth = ws.request.headers.get("Authorization", "")
@@ -81,6 +82,13 @@ async def main(config_path: Path):
             print(f"[auth] rejected WebSocket client {ws.remote_address}", flush=True)
             await ws.close(code=1008, reason="device pairing required")
             return
+        if len(active_sessions()) >= max_conns:
+            print(f"[conn] rejected {ws.remote_address}: max_connections={max_conns} reached",
+                  flush=True)
+            await ws.close(code=1013, reason="too many connections")
+            return
+        codec = OpusCodec(cfg["audio"]["sample_rate"], cfg["audio"]["frame_ms"],
+                          cfg["audio"]["channels"])
         session = Session(ws, cfg, codec, tts, asr, llm, filler_cache=filler_cache,
                           mute=mute_state, wake_ack_pcm=wake_ack_pcm)
         print(f"[conn] {ws.remote_address}", flush=True)

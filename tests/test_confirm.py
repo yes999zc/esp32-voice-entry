@@ -538,7 +538,7 @@ def test_step_one_restates_action_and_pushes_confirm_pending(capsys):
     s, spoken = real_pending_session()
 
     async def go():
-        result = await s.call_device_tool("self.reboot", {"delay": 0})
+        result = await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         return json.loads(result)
 
     result = asyncio.run(go())
@@ -561,7 +561,7 @@ def test_weak_agreement_on_real_pending_asks_again(capsys):
     s, spoken = real_pending_session()
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         pending = s.pending_confirm
         # A real user answers after the prompt; the echo guard window is over.
         consumed = await s._resolve_confirm(s._confirm_prompt_end_at + 1.0,
@@ -586,7 +586,7 @@ def test_pending_timer_expires_and_pushes_idle(capsys):
     s, spoken = real_pending_session(confirm_timeout=0.02)
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         await asyncio.sleep(0.1)
 
     asyncio.run(go())
@@ -601,7 +601,7 @@ def test_pending_timer_is_cancelled_by_approval():
     s, spoken = real_pending_session()
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         task = s._confirm_task
         # Approve with a stubbed tool call so the real MCP round-trip is skipped.
         async def fake_tool(name, arguments, timeout=None, confirmed=False):
@@ -680,7 +680,7 @@ def test_disconnect_drops_pending(monkeypatch):
                         lambda: cleared.append(True))
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         timer = s._confirm_task
         await s.run()
         return timer
@@ -703,7 +703,7 @@ def test_weak_agreement_repushes_confirm_pending_after_barge():
     s, spoken = real_pending_session()
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
         await s._push_state_face("barge-in")
         # The user answers after the prompt's echo window, so this is a real
         # (weak) answer and must be re-asked, not ignored as echo.
@@ -745,7 +745,8 @@ def test_reconfigure_wifi_password_never_spoken_or_logged(capsys):
     s, spoken = real_pending_session()
     s.confirm_tools = {"self.system.reconfigure_wifi"}
     asyncio.run(s.call_device_tool("self.system.reconfigure_wifi",
-                                   {"ssid": "home", "password": "hunter2"}))
+                                   {"ssid": "home", "password": "hunter2"},
+                                   allow_raw_self=True))
     try:
         assert "hunter2" not in spoken[0]
         assert "***" in spoken[0] and "home" in spoken[0]
@@ -816,7 +817,7 @@ def test_prompt_end_recorded_after_restatement():
     s, spoken = real_pending_session()
 
     async def go():
-        await s.call_device_tool("self.reboot", {"delay": 0})
+        await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True)
 
     asyncio.run(go())
     try:

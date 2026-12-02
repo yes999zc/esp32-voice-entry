@@ -67,11 +67,18 @@ def _call_device(name: str, arguments: dict) -> dict:
         return {"error": f"voice server unreachable: {type(exc).__name__}: {exc}"}
 
 
+ALLOWED_TOOLS = frozenset(
+    spec["function"]["name"]
+    for spec in devtools.DEVICE_TOOLS
+    if spec["function"]["name"] not in devtools.SESSION_ENDING
+)
+
+
 async def handle_list_tools(ctx, params):
     tools = []
     for spec in devtools.DEVICE_TOOLS:
         fn = spec["function"]
-        if fn["name"] in devtools.SESSION_ENDING:
+        if fn["name"] not in ALLOWED_TOOLS:
             # AEC switching closes the audio channel before replying; an agent
             # must never be able to hang up the channel it is talking through.
             continue
@@ -85,6 +92,12 @@ async def handle_list_tools(ctx, params):
 
 async def handle_call_tool(ctx, params):
     name = params.name
+    if name not in ALLOWED_TOOLS:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(
+                {"ok": False, "error": f"tool not allowed: {name}"},
+                ensure_ascii=False))],
+            is_error=True)
     arguments = params.arguments or {}
     data = await anyio.to_thread.run_sync(lambda: _call_device(name, arguments))
     if "error" in data:

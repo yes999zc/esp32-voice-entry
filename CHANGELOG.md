@@ -3,6 +3,53 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.5] - 2026-12-02
+
+### Privacy & Fixtures
+- Replaced purged real microphone WAV fixtures in `tests/fixtures/segments/` with
+  deterministic synthetic 16 kHz mono PCM waveforms matching the target RMS and
+  duration envelopes in `tests/test_noise_gate_real_audio.py`.
+- Removed personal paths/nicknames from `config.example.yaml`, `scripts/flash.sh`,
+  `scripts/make_nvs_ota.py`, and `src/session.py`.
+- Expanded `.github/workflows/privacy-scan.yml` to block hardcoded `/Users/<user>`
+  paths, hardware MAC addresses, and leaked `sk-`/`ghp_` secret prefixes alongside
+  private LAN IP and `PRIVACY_TERMS` checks.
+
+### Security & Reliability
+- **MEDIA containment & SSRF guard**: restricted local `MEDIA:` paths to scratch
+  directories with symlink/extension checks, randomized `SCREEN_DIR` output names,
+  bounded `sips` error handling, and restricted HTTP(S) `MEDIA:` URLs to the
+  server's own origin.
+- **MCP bridge & tool authorization**: added explicit allowlist enforcement in
+  `scripts/mcp_device.py`, `withUserTools` protocol coordination in
+  `src/protocol.py`, `allow_raw_self` / `allow_user_only` / `update_face` flags on
+  `Session.call_device_tool`, and firmware-name matching for `SLOW_TOOLS` /
+  `SESSION_ENDING`.
+- **WeChat send safety**: gated voice WeChat sending behind the two-step spoken
+  confirmation flow (`wechat.require_confirm: true` by default), added clipboard
+  save/restore in `scripts/wechat-*.applescript`, removed dead stage branches, and
+  added ephemeral 15 s cleanup for private `SCREEN_DIR` previews.
+- **Detached Hermes turn isolation**: isolated timed-out Hermes turns from live
+  session speech/tool calls, cancelled slow-ack tasks, avoided duplicate proactive
+  queueing, and cancelled Hermes tasks directly on explicit abort/barge/disconnect.
+- **`/debug/upload` hardening**: rejected cross-origin `Origin` headers (403),
+  enforced JPEG magic bytes (`\xff\xd8\xff`, 415), streamed raw bodies against
+  `upload_max_bytes`, and returned basename `"file"` instead of absolute `"path"`.
+- **Audio & WebSocket resilience**: created a dedicated `OpusCodec` per session,
+  guarded Opus decode errors, added non-blocking `audio.resample_async()` with
+  timeout + child reaping, and capped max concurrent WebSocket connections (1013).
+- **Proactive, voice parsing & `/admin` fixes**: verified `speak_announcement()`
+  return value and re-checked mute/idle after `emotion_lead_ms`; unwound barge-in
+  turns cleanly; resolved pending MCP futures and cancelled tracked background and
+  catch-up tasks on shutdown; prevented reminder double-speaking and guarded
+  confirm/reminder with turn timeouts; fixed screenshot trigger precedence,
+  rotation negations/exclusions, `strip_wake()` variants, and muted wake ack; added
+  auth-gated `POST /debug/snapshot` and `/admin` UI/auth/signOut fixes; hardened
+  `SiliconFlowTts` (timeout + `FallbackTts`), `VolcTts` (PCM cap), `Llm.chat`
+  error truncation, `netguard.port_is_free`, `run_service.sh` PATH/config
+  defaults, `fake_device.py` Bearer token support, and bounded memory/daily reset.
+- Added comprehensive regression tests in `tests/test_audit_fixes_20261202.py`.
+
 ## [0.2.4] - 2026-12-02
 
 ### Added

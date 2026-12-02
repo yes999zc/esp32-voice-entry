@@ -117,7 +117,7 @@ async def test_admin_page_has_no_secrets_or_origins(tmp_path):
     # Relative API paths only: the console must work on any host/port.
     for path in ("/debug/mute", "/debug/emotion", "/debug/turn",
                  "/debug/proactive/status", "/debug/reminder",
-                 "/debug/photo/latest", "/debug/upload"):
+                 "/debug/photo/latest", "/debug/snapshot"):
         assert path in body, path
 
 
@@ -133,6 +133,7 @@ async def test_admin_does_not_open_debug_routes(tmp_path):
         ("GET", "/debug/proactive/status"),
         ("GET", "/debug/reminder"),
         ("POST", "/debug/tool"),
+        ("POST", "/debug/snapshot"),
         ("POST", "/debug/emotion"),
         ("POST", "/debug/turn"),
         ("GET", "/debug/photo/latest"),

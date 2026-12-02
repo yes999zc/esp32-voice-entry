@@ -231,10 +231,10 @@ async def test_upload_anonymous(tmp_path, monkeypatch):
         assert resp.status == 200
         data = await resp.json()
         assert data["ok"] is True and data["bytes"] == 4
-        # The server names the file; the client only supplies bytes.
-        assert Path(data["path"]).name.startswith("snapshot-")
-        assert Path(data["path"]).parent == photos
-        assert Path(data["path"]).read_bytes() == b"\xff\xd8\xff\xd9"
+        # The server names the file and never discloses absolute filesystem paths.
+        assert "path" not in data
+        assert data["file"].startswith("snapshot-")
+        assert (photos / data["file"]).read_bytes() == b"\xff\xd8\xff\xd9"
 
 
 async def test_other_debug_still_401(tmp_path):

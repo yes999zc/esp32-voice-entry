@@ -9,6 +9,7 @@ that playback and the turn are actually cancelled.
 """
 import argparse
 import asyncio
+import os
 import time
 import json
 import sys
@@ -34,6 +35,20 @@ def read_wav(path: Path) -> tuple[np.ndarray, int]:
     return pcm, rate
 
 
+def resolve_token(token_file: str | None) -> str:
+    env = os.environ.get("ESP32_DEVICE_TOKEN", "").strip()
+    if env:
+        return env
+    if token_file:
+        path = Path(token_file).expanduser()
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip()
+    default_path = Path("~/.esp32-voice/device.token").expanduser()
+    if default_path.is_file():
+        return default_path.read_text(encoding="utf-8").strip()
+    return ""
+
+
 async def run(args):
     codec = OpusCodec(16000, 60)
     buffers: list[np.ndarray] = []
@@ -45,7 +60,10 @@ async def run(args):
     speaking = asyncio.Event()
     finished = asyncio.Event()
 
-    async with websockets.connect(args.url, max_size=1 << 20) as ws:
+    token = resolve_token(args.token_file)
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    async with websockets.connect(args.url, max_size=1 << 20,
+                                  additional_headers=headers) as ws:
         await ws.send(json.dumps({
             "type": "hello", "version": 1, "features": {"mcp": False},
             "transport": "websocket",
@@ -155,5 +173,6 @@ if __name__ == "__main__":
     ap.add_argument("--timeout", type=float, default=40)
     ap.add_argument("--gap", type=float, default=5.0)
     ap.add_argument("--abort-after", type=float, default=0)
+    ap.add_argument("--token-file", help="Path to device pairing token (or set ESP32_DEVICE_TOKEN)")
     ap.add_argument("--save")
     asyncio.run(run(ap.parse_args()))

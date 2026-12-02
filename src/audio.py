@@ -1,4 +1,6 @@
 """Audio primitives: Opus framing, resampling, VAD, ASR, segment capture."""
+import asyncio
+from contextlib import suppress
 import datetime
 import shutil
 import subprocess
@@ -43,7 +45,8 @@ class OpusCodec:
             yield self.encode(chunk)
 
 
-def resample(pcm: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+def resample(pcm: np.ndarray, src_rate: int, dst_rate: int,
+             timeout: float = 15.0) -> np.ndarray:
     """Linear resample is not good enough for voice; use ffmpeg."""
     if src_rate == dst_rate:
         return pcm.astype(np.int16)
@@ -53,8 +56,38 @@ def resample(pcm: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
          "-f", "s16le", "-ar", str(dst_rate), "-ac", "1", "-"],
         input=pcm.astype(np.int16).tobytes(),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        timeout=timeout,
     )
     return np.frombuffer(proc.stdout, dtype=np.int16)
+
+
+async def resample_async(pcm: np.ndarray, src_rate: int, dst_rate: int,
+                         timeout: float = 15.0) -> np.ndarray:
+    """Non-blocking ffmpeg resample with bounded timeout and child reaping."""
+    if src_rate == dst_rate:
+        return pcm.astype(np.int16)
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-hide_banner", "-loglevel", "error",
+        "-f", "s16le", "-ar", str(src_rate), "-ac", "1", "-i", "-",
+        "-f", "s16le", "-ar", str(dst_rate), "-ac", "1", "-",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(
+            proc.communicate(pcm.astype(np.int16).tobytes()),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        raise
+    if proc.returncode != 0:
+        msg = err[:200].decode("utf-8", "replace")
+        raise RuntimeError(f"ffmpeg resample failed ({proc.returncode}): {msg}")
+    return np.frombuffer(out, dtype=np.int16)
 
 
 # --- segment energy gate -----------------------------------------------------

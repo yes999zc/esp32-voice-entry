@@ -392,7 +392,7 @@ async def test_working_face_pushed_around_tool_call(capsys):
                     fut.set_result('{"ok": true}')
 
     s._safe_send = resolving_send
-    result = await s.call_device_tool("take_photo", {"question": "这是什么"})
+    result = await s.call_device_tool("take_photo", {"question": "这是什么"}, update_face=True)
     assert result == '{"ok": true}'
     # C1a: tool-running -> angry, the follow-up thinking -> confused; both are
     # distinct looks, so two frames are expected.
@@ -411,7 +411,7 @@ async def test_confirm_pending_face_pushed_when_pending_is_created(capsys):
         spoken.append(sentence)
 
     s._say_text = say_text
-    result = json.loads(await s.call_device_tool("self.reboot", {"delay": 0}))
+    result = json.loads(await s.call_device_tool("self.reboot", {"delay": 0}, allow_raw_self=True))
     try:
         assert result["needs_confirmation"] is True
         assert emotions(s.ws.sent) == ["shocked"]

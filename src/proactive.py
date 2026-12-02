@@ -703,6 +703,7 @@ class ProactiveController:
         self.state.day = now.date()
         self.state.attempts = 0
         self.state.spoke_total = 0
+        self.state.dry_run_total = 0
         self.state.face_only_total = 0
         self.state.no_session_total = 0
         self.state.rejected = {}
@@ -1054,6 +1055,21 @@ class ProactiveController:
         # change before the board speaks (first sound lands ~600 ms later).
         await self._sleep(self.cfg.emotion_lead_ms / 1000.0)
 
+        # Re-check mute and session idle/live state after emotion_lead_ms sleep:
+        # during the lead window the user may have muted or begun speaking.
+        if self._muted():
+            record["detail"] = "mute switch enabled during emotion lead"
+            record["outcome"] = "muted"
+            return self._finish(record)
+        live = [sess for sess in (self._sessions() or [])
+                if getattr(sess, "alive", True)]
+        post_env = self._env(now, live)
+        if not post_env.socket_alive or not post_env.device_idle or post_env.playing:
+            record["detail"] = "session became busy or closed during emotion lead"
+            self.state.face_only_total += 1
+            record["outcome"] = "face_only"
+            return self._finish(record)
+
         if self.cfg.dry_run:
             # Same path as production (gates -> face -> lead) but the utterance
             # is dropped right before speech. It still occupies the hourly and
@@ -1085,9 +1101,14 @@ class ProactiveController:
         self._prune_slots(now)
 
     def _prune_slots(self, now: datetime) -> None:
-        """Drop rate-limit slots older than the rolling hour window."""
+        """Drop rate-limit slots older than the rolling hour window and expired topics."""
         cutoff = now - timedelta(hours=1)
         self.state.spoke_at = [at for at in self.state.spoke_at if at >= cutoff]
+        topic_cutoff = now - timedelta(minutes=max(1, self.cfg.topic_cooldown_min))
+        expired_topics = [topic for topic, at in self.state.topic_last_at.items()
+                          if at < topic_cutoff]
+        for topic in expired_topics:
+            del self.state.topic_last_at[topic]
 
     async def _push_emotion(self, live, emotion: str) -> bool:
         sent = False
@@ -1104,8 +1125,8 @@ class ProactiveController:
     async def _speak(self, live, text: str) -> bool:
         for sess in live:                     # single board: first live session
             try:
-                await sess.speak_announcement(text)
-                return True
+                if await sess.speak_announcement(text):
+                    return True
             except Exception as exc:
                 self._log(f"[proactive] speech error {type(exc).__name__}: {exc}")
         return False

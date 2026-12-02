@@ -42,7 +42,7 @@ audio:
                        # 65 keeps playback clear without triggering self-barge-in.
 
 vad:
-  model: ~/AI_Workspace/03_Data/Models/sherpa-onnx/silero_vad.onnx
+  model: ~/esp32-voice-models/sherpa-onnx/silero_vad.onnx
   # 0.5 s end-of-speech hangover. This is already below rui's production
   # vad_end_silence_ms=600 (house-ear src/rui/config/schema.py:331-374), and an
   # earlier board test showed < 0.45 s cuts mid-sentence pauses, so it stays.
@@ -56,7 +56,7 @@ vad:
   max_speech: 30.0
 
 asr:
-  model_dir: ~/AI_Workspace/03_Data/Models/sherpa-onnx/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+  model_dir: ~/esp32-voice-models/sherpa-onnx/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
 
 tts:
   provider: volc       # volc | matcha | siliconflow
@@ -73,8 +73,8 @@ tts:
     sample_rate: 16000   # device pipeline is 16 kHz; session resamples if needed
     timeout: 9        # per sentence; was 30 s, and four of those would stall a turn
   matcha:
-    model_dir: ~/AI_Workspace/03_Data/Models/sherpa-onnx/tts/matcha-icefall-zh-baker
-    vocoder: ~/AI_Workspace/03_Data/Models/sherpa-onnx/tts/vocos-22khz-univ.onnx
+    model_dir: ~/esp32-voice-models/sherpa-onnx/tts/matcha-icefall-zh-baker
+    vocoder: ~/esp32-voice-models/sherpa-onnx/tts/vocos-22khz-univ.onnx
   siliconflow:
     voice: FunAudioLLM/CosyVoice2-0.5B:claire
     model: FunAudioLLM/CosyVoice2-0.5B
@@ -160,7 +160,7 @@ conversation:
   # C1a: "idle" (native idle -> neutral.eaf). "neutral" is winking.eaf on the
   # C1 emote map, so it would not match the idle face between turns.
   cue_restore_face: "idle"
-  # Optional audio cue. 0 = silent (default). 9哥 2026-10-27: the screen already
+  # Optional audio cue. 0 = silent (default). Decision 2026-10-27: the screen already
   # shows the state and subtitles, so a "da" only steals attention. Set 160 to
   # restore the 160 ms chime (rui reference: house-ear src/rui/audio/chime.py,
   # MIT); >300 clamps, 1-19 ms disables, non-numbers fall back to 160.
@@ -200,6 +200,10 @@ safety:
     - self.upgrade_firmware
     - self.assets.set_download_url
     - self.system.reconfigure_wifi
+
+wechat:
+  # Require two-step spoken confirmation before focusing WeChat and sending a message.
+  require_confirm: true
 
 # Proactive v0 (M7 Step 3): the board may speak first, but only for four
 # whitelisted triggers (task done / scheduled reminder / answer ready /

@@ -43,16 +43,20 @@ def llm_emotion(emotion: str, session_id: str) -> str:
     return _dumps({"session_id": session_id, "type": "llm", "emotion": emotion})
 
 
-def mcp_tool_call(name: str, arguments: dict, msg_id: int = 1) -> str:
+def mcp_tool_call(name: str, arguments: dict, msg_id: int = 1,
+                  allow_user_only: bool = False) -> str:
     """MCP-over-WS call. The firmware parses payload as plain JSON-RPC 2.0 and
     does not require an `initialize` handshake before `tools/call`."""
+    params: dict = {"name": name, "arguments": arguments}
+    if allow_user_only:
+        params["withUserTools"] = True
     return _dumps({
         "type": "mcp",
         "payload": {
             "jsonrpc": "2.0",
             "id": msg_id,
             "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
+            "params": params,
         },
     })
 

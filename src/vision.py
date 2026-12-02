@@ -16,6 +16,8 @@ import math
 import os
 import re
 import secrets
+import shutil
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -46,6 +48,13 @@ _DEFAULT_SCREEN_MAX_FILES = 40
 _DEFAULT_SCREEN_MAX_BYTES = 20 << 20
 _MAX_NOTIFY_TEXT_CHARS = 500
 _MAX_MULTIPART_PARTS = 16
+
+
+def _ffmpeg_bin() -> str:
+    mod = sys.modules.get("audio")
+    if mod is not None and getattr(mod, "FFMPEG", None):
+        return mod.FFMPEG
+    return shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 
 
 def _http_base(cfg: dict) -> str:
@@ -345,10 +354,10 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                                      status=403)
         sent = 0
         for sess in list(sessions()):
-            await sess.send_tool_call(name, args)
+            await sess.send_tool_call(device_name, args)
             sent += 1
         safe_args = devtools.redacted_arguments(args)
-        print(f"[debug] mcp {name} {json.dumps(safe_args, ensure_ascii=False)} -> {sent} session(s)",
+        print(f"[debug] mcp {name} (-> {device_name}) {json.dumps(safe_args, ensure_ascii=False)} -> {sent} session(s)",
               flush=True)
         return web.json_response({"sent": sent, "name": name})
 
@@ -372,18 +381,44 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         results = []
         for sess in live:
             t0 = time.perf_counter()
-            result = await sess.call_device_tool(name, args)
+            result = await sess.call_device_tool(
+                name, args, allow_raw_self=True, allow_user_only=True)
             results.append({"session": sess.session_id[:6],
                             "ms": round((time.perf_counter() - t0) * 1000),
                             "result": result})
         return web.json_response({"sent": len(live), "name": name, "results": results})
 
+    async def debug_snapshot(request: web.Request) -> web.Response:
+        """Trigger self.screen.snapshot using the server's LAN-reachable base URL."""
+        live = list(sessions())
+        if not live:
+            return web.json_response({"sent": 0, "error": "no live session"}, status=503)
+        vision_url = (cfg.get("server") or {}).get("vision_url") or ""
+        if vision_url and "/xiaozhi/" in vision_url:
+            base = vision_url.split("/xiaozhi/", 1)[0].rstrip("/")
+        else:
+            base = _http_base(cfg)
+        upload_url = f"{base}/debug/upload"
+        results = []
+        for sess in live:
+            t0 = time.perf_counter()
+            result = await sess.call_device_tool(
+                "self.screen.snapshot", {"url": upload_url},
+                allow_raw_self=True, allow_user_only=True)
+            results.append({"session": sess.session_id[:6],
+                            "ms": round((time.perf_counter() - t0) * 1000),
+                            "result": result})
+        return web.json_response({"sent": len(live), "name": "self.screen.snapshot",
+                                  "results": results})
+
     async def debug_upload(request: web.Request) -> web.Response:
-        """Sink for self.screen.snapshot (multipart `file`) and raw uploads."""
+        """Sink for self.screen.snapshot (multipart `file`) and raw JPEG uploads."""
+        if "Origin" in request.headers:
+            return web.json_response(
+                {"ok": False, "error": "cross-origin upload forbidden"}, status=403)
         remote = request.remote or "unknown"
         if not _allow_upload(remote):
             return web.json_response({"ok": False, "error": "rate limit exceeded"}, status=429)
-        kind = "bin"
         body = b""
         if request.content_type.startswith("multipart/"):
             # Must not pre-read the body: aiohttp's reader needs the stream.
@@ -395,22 +430,29 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 return web.json_response({"ok": False, "error": "invalid multipart"}, status=400)
             if "file" in fields:
                 body = fields["file"]
-                kind = "jpg"
         else:
-            body = await request.read()
-            if len(body) > upload_max_bytes:
-                return web.json_response(
-                    {"ok": False, "error": "upload too large"}, status=413)
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.content.iter_chunked(65536):
+                total += len(chunk)
+                if total > upload_max_bytes:
+                    return web.json_response(
+                        {"ok": False, "error": "upload too large"}, status=413)
+                chunks.append(chunk)
+            body = b"".join(chunks)
         if not body:
             print("[debug] upload empty", flush=True)
             return web.json_response({"ok": False, "error": "empty body"}, status=400)
+        if not body.startswith(b"\xff\xd8\xff"):
+            return web.json_response(
+                {"ok": False, "error": "jpeg image required"}, status=415)
         PHOTO_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = PHOTO_DIR / f"snapshot-{stamp}-{secrets.token_hex(3)}.{kind}"
+        path = PHOTO_DIR / f"snapshot-{stamp}-{secrets.token_hex(3)}.jpg"
         path.write_bytes(body)
         _prune_dir(PHOTO_DIR, max_files=photo_max_files, max_bytes=photo_max_bytes)
         print(f"[debug] upload {len(body)} bytes -> {path}", flush=True)
-        return web.json_response({"ok": True, "path": str(path), "bytes": len(body)})
+        return web.json_response({"ok": True, "file": path.name, "bytes": len(body)})
 
     async def debug_turn(request: web.Request) -> web.Response:
         """Run a full turn from text (no microphone): bench for filler/tool timing."""
@@ -527,7 +569,7 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 fh.writeframes(pcm.tobytes())
             # The firmware only accepts single-stream mono Ogg Opus on http(s).
             proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                _ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(wav_path), "-c:a", "libopus", "-b:a", "32k",
                 "-ac", "1", "-f", "ogg", str(ogg_path),
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
@@ -597,7 +639,9 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
             for sess in list(sessions()):
                 try:
                     await asyncio.wait_for(
-                        sess.call_device_tool("self.screen.preview_image", {"url": url}),
+                        sess.call_device_tool(
+                            "self.screen.preview_image", {"url": url},
+                            allow_raw_self=True, allow_user_only=True),
                         timeout=2.5)
                 except Exception:
                     pass                    # a dropped frame is not a failure
@@ -844,6 +888,12 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
                 await matrix_task
             matrix_state["task"] = None
         controller = proactive.get_controller()
+        catchup_task = getattr(controller, "_catchup_task", None) if controller is not None else None
+        if catchup_task is not None:
+            catchup_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await catchup_task
+            controller._catchup_task = None
         task = controller.worker_task if controller is not None else None
         if task is not None:
             task.cancel()
@@ -859,6 +909,7 @@ def make_router(cfg: dict, sessions, tts=None, resample=None, mute_state=None):
         app.router.add_post("/xiaozhi/vision", vision_post)
         app.router.add_post("/debug/mcp", debug_mcp)
         app.router.add_post("/debug/tool", debug_tool)
+        app.router.add_post("/debug/snapshot", debug_snapshot)
         app.router.add_post("/debug/turn", debug_turn)
         app.router.add_post("/debug/emotion", debug_emotion)
         app.router.add_post("/debug/upload", debug_upload)
