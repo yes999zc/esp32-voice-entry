@@ -1,3 +1,13 @@
+> [!IMPORTANT]
+> **本仓库已停止更新并公开存档 / This repository is archived and no longer maintained.**
+>
+> **Desk Mate（`esp32-voice-entry`）** 的服务端与 ESP32-S3 接入能力已全面升级并整合至新一代开源项目 **Home Mate**。本仓库仅作历史归档保留，不再接收新功能或维护更新，请移步至以下新仓库：
+> - **ESP32-S3 设备网关新仓**（ESP-IDF 6.1 一仓三板自适应：3.5" 横屏全双工 S2S / 1.54" 小屏 / 无屏通用）：**[yes999zc/home-mate-gateway-esp32](https://github.com/yes999zc/home-mate-gateway-esp32)**
+> - **Home Mate 核心大脑与控制台**（纯 Rust + Vue 3）：**[yes999zc/home-mate](https://github.com/yes999zc/home-mate)**
+> - **官方网站与全套部署指引**：**[https://mymate.homes](https://mymate.homes)**
+>
+> *This repository is archived for historical reference only. Active development has moved to **[yes999zc/home-mate](https://github.com/yes999zc/home-mate)** (Core + Web Console) and **[yes999zc/home-mate-gateway-esp32](https://github.com/yes999zc/home-mate-gateway-esp32)** (clean ESP-IDF 6.1 multi-board ESP32-S3 gateway). Visit **[https://mymate.homes](https://mymate.homes)** for the latest releases and quickstart guides.*
+
 <img src="src/desk-mate-logo.png" alt="Desk Mate logo" width="112">
 
 # Desk Mate / 桌面伙伴
