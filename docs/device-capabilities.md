@@ -36,6 +36,8 @@
 | `self.AEC.set_mode` | `kAecOff` / 其它（= `kAecOnDeviceSide`） | **会先关闭音频通道再回执 → 回执永远收不到，会话直接断** | 2.5 s 超时 | 见下方「关键发现 2」 |
 | `self.screen.set_display_mode` | `0`=横屏 / `1`=竖屏 | 返回 `true`，`get` 立刻读到新值 | 6–9 ms | **重启后生效**；写 NVS |
 | `self.screen.get_display_mode` | — | 返回 `0`（当前横屏） | 6–8 ms | — |
+| `self.screen.set_rotation` | `mode`: `auto` / `0` / `180` | 返回 `{"ok":true,"mode":...,"angle":0\|180,"imu_present":bool}`（2026-12-01 `v2.5.3-persona.9+` 新增） | 14–50 ms | **即时生效无需重启**；写 NVS `chd_esp_box3/screen_rotation`；LVGL 硬件翻转显示并同步旋转触控 |
+| `self.screen.get_rotation` | — | 返回 `{"mode":"auto","angle":180,"imu_present":true,"who_am_i":96,"accel_mg":[1,-1000,14]}` | 14–50 ms | 只读；实时采样 ICM-42607 加速度 |
 
 ## 工具矩阵（用户级工具）
 
@@ -97,7 +99,8 @@
 |---|---|---|
 | SoC | ESP32-S3 QFN56 rev0.2，8 MB PSRAM，16 MB flash | esptool / 启动日志 |
 | 屏 | 3.5" ST7796 480×320（`screen.get_info` 确认），背光可调 | 工具回执 |
-| 触摸 | FT6336 | 启动日志 |
+| 触摸 | FT6336（I2C `0x38`，`persona.7+` 含 I2C 瞬态容错） | 启动日志 |
+| IMU | **ICM-42607-P** 六轴传感器（I2C port 1 地址 `0x68`，`WHO_AM_I=0x60`，±4g / 50 Hz），横屏竖直重力轴为芯片 Y 轴，驱动 0°/180° 自动旋转（±500 mg 死区 + 3×250 ms 防抖） | 2026-12-01 实机启动日志与 `get_rotation` 回执 |
 | 音频 | ES8311（DAC）+ ES7210（4 路麦，TDM 4 slot），设备侧 AEC 已开 | 启动日志 |
 | 摄像头 | **GC2145**（不是文档写的 OV2640/OV5640），DVP，RGB565 VGA | 启动日志 |
 | 引脚复用 | 摄像头 / 扩展 IO / TF 卡共用引脚，二选一 | 厂商 README |

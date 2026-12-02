@@ -32,16 +32,21 @@ A streamlined interface designed for the Cube's 240 × 240 display. [Board and b
 
 **给桌面添一个能听、能看、会说话的 AI 伙伴。** Desk Mate 将 ESP32-S3 设备、语音服务和网页控制台连接在一起，让你用唤醒词开启对话，也能通过屏幕和摄像头与 AI 互动。
 
-- 语音唤醒、识别、回答、语音播报和打断。
-- 表情、屏幕视图、音量控制，以及支持的设备工具。
-- 浏览器控制台：查看设备状态、管理静音、远程唤醒和截图。
-- 可选择本地或兼容的云端模型服务，按自己的环境配置。
+- 语音唤醒（含单喊唤醒词即时应答「我在。」）、识别、流式回答、语音播报和打断。
+- 六态表情、A/B/C/D 屏幕视图、板载 ICM-42607 重力感应自动旋转（0° / 180° 显示与触控同步翻转）、音量控制及支持的设备工具。
+- 浏览器控制台（`/admin`）：查看设备状态、管理静音、远程唤醒、切换屏幕旋转（自动 / 0° / 180°）和截屏；也支持直接语音说「旋转屏幕」「屏幕现在多少度」。
+- 设备令牌配对鉴权、安全加固的本地 HTTP/上传路由，以及可配置的本地或兼容云端模型服务。
 
 ### 开始使用
 
 你需要一块兼容的 ESP32-S3 设备、一台运行服务的电脑、同一局域网和语音模型。按照[部署指南](docs/deployment.md)配置服务与设备，然后在浏览器访问 `http://<服务电脑地址>:4411/admin`。控制台提供中英文切换。
 
-本项目的服务端和[设备固件](https://github.com/yes999zc/xiaozhi-esp32)分别发布。固件发布包面向 `chd-esp32s3-box-lcd35`；使用其他板型时请先确认兼容性。公开固件不包含你的私有设备令牌，部署时需要完成配对。
+本项目的服务端（[最新 Release](https://github.com/yes999zc/esp32-voice-entry/releases/latest)）和[设备固件](https://github.com/yes999zc/xiaozhi-esp32)（[最新固件 Release](https://github.com/yes999zc/xiaozhi-esp32/releases/latest)）分别发布。固件发布包面向 `chd-esp32s3-box-lcd35`（另包含 `Desk Mate Cube` 240 × 240 变体）；使用其他板型时请先确认兼容性。公开固件不包含你的私有设备令牌，部署时需要完成配对。
+
+### 文档与审计
+
+- [部署指南](docs/deployment.md) · [更新日志](CHANGELOG.md) · [设备能力矩阵](docs/device-capabilities.md)
+- 安全与功能审计记录：[2026-11-04 审计](docs/audit-2026-11-04.md) · [2026-12-01 审计](docs/audit-2026-12-01.md)
 
 ### 让 AI 陪你部署
 
@@ -66,16 +71,21 @@ A streamlined interface designed for the Cube's 240 × 240 display. [Board and b
 
 **An AI companion for your desk that can listen, see and speak.** Desk Mate brings an ESP32-S3 device, a voice service and a browser console together for wake-word conversations and screen or camera interactions.
 
-- Wake-word detection, speech recognition, responses, speech playback and interruption.
-- Expressions, screen views, volume control and supported device tools.
-- A browser console for device status, mute, remote wake and screenshots.
-- Configurable local and compatible cloud model services.
+- Wake-word detection (with instant standalone wake acknowledgement), speech recognition, streaming responses, speech playback and interruption.
+- Six expression states, A/B/C/D screen views, ICM-42607 gravity auto-rotation (synchronized 0° / 180° display and touch rotation), volume control and supported device tools.
+- A browser console (`/admin`) for device status, mute, remote wake, screen rotation (`Auto (IMU)` / `0°` / `180°`) and screenshots, alongside direct voice rotation commands.
+- Paired device authentication, hardened local HTTP/upload routes, and configurable local or compatible cloud model services.
 
 ### Get started
 
 You need a compatible ESP32-S3 device, a computer to run the service, a shared local network and speech models. Follow the [deployment guide](docs/deployment.md), then open `http://<server-address>:4411/admin`. The console supports English and Chinese.
 
-The service and [device firmware](https://github.com/yes999zc/xiaozhi-esp32) are released separately. Firmware releases target `chd-esp32s3-box-lcd35`; check compatibility before using another board. Public images do not include your private device token, so pair the device during setup.
+The service ([latest release](https://github.com/yes999zc/esp32-voice-entry/releases/latest)) and [device firmware](https://github.com/yes999zc/xiaozhi-esp32) ([latest firmware release](https://github.com/yes999zc/xiaozhi-esp32/releases/latest)) are released separately. Firmware releases target `chd-esp32s3-box-lcd35` (with a `Desk Mate Cube` 240 × 240 variant in the firmware repository); check compatibility before using another board. Public images do not include your private device token, so pair the device during setup.
+
+### Documentation & audits
+
+- [Deployment guide](docs/deployment.md) · [Changelog](CHANGELOG.md) · [Device capabilities](docs/device-capabilities.md)
+- Security & functional audits: [2026-11-04 audit](docs/audit-2026-11-04.md) · [2026-12-01 audit](docs/audit-2026-12-01.md)
 
 ### Deploy with an AI assistant
 
